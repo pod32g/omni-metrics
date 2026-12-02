@@ -1367,7 +1367,11 @@
   }
 
   /* ---------- datasources ---------- */
-  function renderDatasources(view) {
+  // renderDatasources draws the datasources table and the add form into view.
+  // Called again with focusId after an add, it refreshes both in place and the
+  // same task focuses the new row's first control (its Test button), found by id,
+  // so focus never falls to <body>.
+  function renderDatasources(view, focusId) {
     api("/api/v1/datasources").then(function (list) {
       list = list || [];
       var rows = list.map(function (d) {
@@ -1389,7 +1393,7 @@
         } else {
           acts.appendChild(el("span", { class: "mx-attr" }, ["read-only"]));
         }
-        return el("tr", {}, [
+        return el("tr", { "data-ds-id": d.id }, [
           el("td", {}, [d.name]),
           el("td", { class: "o-table__code" }, [d.base_url]),
           el("td", {}, [d.auth_type]),
@@ -1398,12 +1402,20 @@
         ]);
       });
       if (!rows.length) rows = [emptyRow(5, "No datasources.")];
-      view.appendChild(table("Datasources", ["Name", "URL", "Auth", "Source", { text: "Actions", actions: true }], rows));
-      view.appendChild(datasourceCreator());
+      var wrap = table("Datasources", ["Name", "URL", "Auth", "Source", { text: "Actions", actions: true }], rows);
+      var form = datasourceCreator(view);
+      var oldWrap = view.querySelector(":scope > .o-table-wrap"), oldForm = view.querySelector(":scope > .mx-form");
+      if (oldWrap) view.replaceChild(wrap, oldWrap); else view.appendChild(wrap);
+      if (focusId) {
+        var row = wrap.querySelector('tr[data-ds-id="' + CSS.escape(focusId) + '"]');
+        var first = row && row.querySelector("button, a[href]");
+        (first || wrap).focus(); // before the form (holding the focused Add button) is replaced
+      }
+      if (oldForm) view.replaceChild(form, oldForm); else view.appendChild(form);
     }).catch(function (e) { alertsError(view, e); });
   }
 
-  function datasourceCreator() {
+  function datasourceCreator(view) {
     var name = input({ type: "text", placeholder: "remote-prometheus" });
     var url = input({ type: "text", placeholder: "https://prom.example" });
     var authSel = el("select", { class: "o-input" }, ["none", "bearer", "basic"].map(function (a) { return el("option", { value: a }, [a]); }));
@@ -1424,7 +1436,10 @@
       };
       if (authSel.value === "bearer") body.credentials = cred.value;
       if (authSel.value === "basic") { body.basic_user = user.value; body.basic_pass = cred.value; }
-      apiSend("POST", "/api/v1/datasources", body).then(route).catch(err.show);
+      // Refresh in place (a fresh form) and focus the new datasource's row.
+      apiSend("POST", "/api/v1/datasources", body).then(function (ds) {
+        renderDatasources(view, ds && ds.id);
+      }).catch(err.show);
     });
     var titleId = "mx-ds-add"; // also the focus target after the last datasource is deleted
     return el("section", { class: "mx-panel mx-form", "aria-labelledby": titleId }, [

@@ -54,7 +54,7 @@ func TestQueryUXShips(t *testing.T) {
 		{"/app.js", "renderAutocomplete"}, // autocomplete wiring
 		{"/app.js", "renderEmptyQuery"},   // friendly empty-query state
 		{"/app.js", `role: "combobox"`},   // the query field is announced as a combobox
-		{"/styles.css", ".mx-ac"},         // autocomplete dropdown layout
+		{"/app.js", "o-combobox__list"},   // autocomplete list on Omni UI's combobox look
 		{"/styles.css", ".mx-examples"},   // empty-state example queries
 	}
 	for _, tc := range cases {
@@ -69,8 +69,8 @@ func TestQueryUXShips(t *testing.T) {
 // and updating these hashes and the version.
 func TestOmniUIBundleIsTheReleaseUnedited(t *testing.T) {
 	cases := []struct{ path, contentType, header, sha string }{
-		{"/omni-ui.css", "text/css", "/*! Omni UI CSS 0.4.0 ", "686f8b38c634bedb9b115d3edfef7dacc653e8458d7d21107748b3de2d642847"},
-		{"/omni-ui.js", "javascript", "/*! Omni UI JS 0.4.0 ", "c229e8388a4c2f5dec950125b570eb6c33535ba98fe2da5ac7d0b59b0b3f1722"},
+		{"/omni-ui.css", "text/css", "/*! Omni UI CSS 0.5.0 ", "950d7ea3b902ce8164dc8b14482b70978e6967c828f74382f4dfc9f650c2b5d5"},
+		{"/omni-ui.js", "javascript", "/*! Omni UI JS 0.5.0 ", "b3a61ebf04c434014d72d5fd89a7bb8f418577093473f741775377217f4aef87"},
 	}
 	for _, tc := range cases {
 		rec := get(t, tc.path)
@@ -91,6 +91,24 @@ func TestOmniUIBundleIsTheReleaseUnedited(t *testing.T) {
 
 // The console is an Omni UI operator console: tint cobalt, operator profile
 // (locked dark, so there is no theme toggle), system fonts only (ADR 0003).
+// The console uses the Omni UI 0.5.0 pieces that replaced its own CSS: the
+// Alerts sub-nav (o-tabs), the chart tooltip, the series adapter rule and
+// compact row buttons.
+func TestOmniUI050ComponentsShip(t *testing.T) {
+	js := get(t, "/app.js").Body.String()
+	for _, want := range []string{`class: "o-tabs"`, "o-tabs__tab", "o-chart__tooltip", "omni.seriesFor", "o-btn--compact", "dropRow"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js missing %q", want)
+		}
+	}
+	css := get(t, "/styles.css").Body.String()
+	for _, gone := range []string{".mx-tabs", ".mx-ac {", ".mx-ac__"} {
+		if strings.Contains(css, gone) {
+			t.Errorf("styles.css still has %s, which Omni UI 0.5.0 replaces", gone)
+		}
+	}
+}
+
 func TestIndexIsAnOperatorConsoleOnOmniUI(t *testing.T) {
 	html := get(t, "/").Body.String()
 	for _, want := range []string{

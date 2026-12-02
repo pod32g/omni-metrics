@@ -1,4 +1,4 @@
-/* omni-metrics console — dependency-free SPA on Omni UI 0.4.0 (tint cobalt,
+/* omni-metrics console — dependency-free SPA on Omni UI 0.5.0 (tint cobalt,
    operator profile). Talks to the Prometheus-compatible API and renders a
    hand-rolled SVG chart.
 
@@ -15,7 +15,13 @@
 (function () {
   "use strict";
 
-  var SERIES_COUNT = 8; // color.series.1–8, as o-chart__series--1…8
+  // The series a chart may use, from Omni UI's adapter rule (chart-theme.md, 0.5.0).
+  // The chart draws no status marks, so this is series 1-8 in order; series past
+  // the list reuse its colours with a dashed line. The console is operator-only
+  // (locked dark), so the list never changes with the theme.
+  var SERIES = window.omni && window.omni.seriesFor ? window.omni.seriesFor() : [1, 2, 3, 4, 5, 6, 7, 8];
+  function seriesNo(idx) { return SERIES[idx % SERIES.length]; }
+  function seriesDashed(idx) { return idx >= SERIES.length; }
   var DEFAULT_QUERY = "rate(omni_http_requests_total[1m])";
   var RANGES = [
     { label: "Last 15 min", seconds: 900 },
@@ -154,35 +160,51 @@
   // swatch keys a series with the o-legend swatch of its colour; series 9 and
   // on reuse colours 1-8, so their swatch is a dashed line like their chart line.
   function swatch(idx) {
-    var cls = "o-legend__swatch o-legend__swatch--" + ((idx % SERIES_COUNT) + 1) + (idx >= SERIES_COUNT ? " o-legend__swatch--dashed" : "");
+    var cls = "o-legend__swatch o-legend__swatch--" + seriesNo(idx) + (seriesDashed(idx) ? " o-legend__swatch--dashed" : "");
     return el("span", { class: cls, "aria-hidden": "true" }, []);
   }
 
   /* ---------- confirm dialog (dialog.md) ---------- */
-  // One <dialog id="mx-confirm"> in index.html. omni-ui.js (0.4.0) opens it
+  // One <dialog id="mx-confirm"> in index.html. omni-ui.js (0.5.0) opens it
   // from the trigger's data-o-dialog, gives late-added triggers aria-haspopup
   // and aria-expanded, resets returnValue on open, focuses Cancel, closes it
-  // from data-o-close and returns focus; this file fills in the words and runs
-  // the action on confirm.
+  // from data-o-close and returns focus, also after the trigger's row is
+  // deleted (see dropRow); this file fills in the words and runs the action
+  // on confirm.
   var pendingConfirm = null;
 
   function confirmButton(label, ariaLabel, title, body, okLabel, run) {
-    var b = el("button", { type: "button", class: "o-btn o-btn--secondary", "data-o-dialog": "mx-confirm",
+    var b = el("button", { type: "button", class: "o-btn o-btn--secondary o-btn--compact", "data-o-dialog": "mx-confirm",
       "aria-label": ariaLabel }, [label]);
     b.addEventListener("click", function (e) {
       var dlg = document.getElementById("mx-confirm");
       if (!dlg || !dlg.showModal || !window.omni) {
         // No Omni UI behaviour loaded: fall back to the browser's confirm.
         e.stopPropagation();
-        if (window.confirm(body)) run();
+        if (window.confirm(body)) run(b);
         return;
       }
       document.getElementById("mx-confirm-title").textContent = title;
       document.getElementById("mx-confirm-body").textContent = body;
       document.getElementById("mx-confirm-ok").textContent = okLabel;
-      pendingConfirm = run;
+      dlg.removeAttribute("data-o-return"); // set again by dropRow only for this delete
+      pendingConfirm = function () { run(b); };
     });
     return b;
+  }
+
+  // dropRow takes a deleted item's row out in place instead of re-rendering the
+  // view, so the rows around it survive and omni-ui.js (0.5.0) can move focus to
+  // the next row's first control, or the previous row's after the last one
+  // (dialog.md, focus after a delete). When the table empties, focus goes to
+  // lastReturnId through the dialog's data-o-return.
+  function dropRow(btn, span, emptyText, lastReturnId) {
+    var tr = btn.closest("tr"), tbody = tr && tr.parentNode;
+    if (!tbody) { route(); return; }
+    var dlg = document.getElementById("mx-confirm");
+    if (dlg && lastReturnId && tbody.querySelectorAll("tr").length === 1) dlg.setAttribute("data-o-return", lastReturnId);
+    tbody.removeChild(tr);
+    if (!tbody.querySelector("tr")) tbody.appendChild(emptyRow(span, emptyText));
   }
 
   function initConfirm() {
@@ -277,9 +299,12 @@
     ]);
     runBtn.addEventListener("click", function () { state.query = input.value; runQuery(); });
 
-    var dropdown = el("ul", { class: "mx-ac", role: "listbox", id: listId, "aria-label": "Suggestions" }, []);
+    // o-combobox's look (text-field.md, 0.5.0) with the console's own behaviour: it
+    // completes the token at the caret, so no data-o-combobox (that one filters
+    // and replaces the whole field).
+    var dropdown = el("ul", { class: "o-combobox__list", role: "listbox", id: listId, "aria-label": "Suggestions" }, []);
     dropdown.hidden = true;
-    var field = el("div", { class: "mx-query__field" }, [
+    var field = el("div", { class: "o-combobox mx-query__field" }, [
       icon('<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg>', "mx-query__icon"),
       input,
       el("kbd", { class: "o-kbd mx-query__kbd", "aria-hidden": "true" }, ["⏎"]),
@@ -483,7 +508,7 @@
     // nameNode bolds the matched prefix using text nodes only (never innerHTML),
     // so metric/label names from the API can never inject markup.
     function nameNode(text) {
-      var name = el("span", { class: "mx-ac__name" }, []);
+      var name = el("span", { class: "mx-query__name" }, []);
       if (prefixLower && text.toLowerCase().indexOf(prefixLower) === 0) {
         name.appendChild(el("b", {}, [text.slice(0, prefixLower.length)]));
         name.appendChild(document.createTextNode(text.slice(prefixLower.length)));
@@ -498,9 +523,9 @@
       items = matches;
       active = matches.length ? 0 : -1;
       matches.forEach(function (s, i) {
-        var row = el("li", { class: "mx-ac__item", role: "option", id: optPrefix + i, "aria-selected": i === 0 ? "true" : "false" }, [
+        var row = el("li", { class: "o-combobox__option", role: "option", id: optPrefix + i, "aria-selected": i === 0 ? "true" : "false" }, [
           nameNode(s.text),
-          el("span", { class: "mx-ac__kind" }, [s.kind]),
+          el("span", { class: "o-combobox__hint" }, [s.kind]),
         ]);
         // mousedown (not click) so it fires before the input's blur closes us.
         row.addEventListener("mousedown", function (e) { e.preventDefault(); accept(s); });
@@ -664,7 +689,7 @@
       p.push('<text class="o-chart__axis" x="' + x.toFixed(1) + '" y="' + (H - 8) + '" text-anchor="' + anchor + '">' + esc(hhmm(t)) + '</text>');
     }
     matrix.forEach(function (s, idx) {
-      var cls = "o-chart__series--" + ((idx % SERIES_COUNT) + 1);
+      var cls = "o-chart__series--" + seriesNo(idx);
       var coords = (s.values || []).map(function (pt) { return sx(pt[0]).toFixed(1) + "," + sy(parseFloat(pt[1])).toFixed(1); });
       var line = coords.join(" ");
       if (idx === 0 && coords.length > 1) {
@@ -676,17 +701,171 @@
         var xy = coords[0].split(",");
         p.push('<circle class="' + cls + '" cx="' + xy[0] + '" cy="' + xy[1] + '" r="2.5"/>');
       } else if (coords.length) {
-        p.push('<polyline class="' + cls + ' o-chart__line' + (idx >= SERIES_COUNT ? ' o-chart__line--dashed' : '') + '" points="' + line + '" stroke-linecap="round"/>');
+        p.push('<polyline class="' + cls + ' o-chart__line' + (seriesDashed(idx) ? ' o-chart__line--dashed' : '') + '" points="' + line + '" stroke-linecap="round"/>');
       }
     });
     p.push("</svg>");
 
     var summary = matrix.length + (matrix.length === 1 ? " series" : " series") + " over the " + rangeLabel(data.rangeSeconds) + "." +
       (peak ? " Peak " + fmt(peak.v) + " at " + hhmm(peak.t) + "." : "");
+    var svg = svgFromString(p.join(""));
+    var plot = el("div", { class: "mx-chart__plot" }, [svg]);
+    attachTooltip(plot, svg, matrix, { W: W, x0: x0, x1: x1, y0: y0, y1: y1, tMin: tMin, tMax: tMax, sx: sx, sy: sy });
     return el("figure", { class: "o-chart mx-chart" }, [
       el("figcaption", { class: "o-visually-hidden", id: capId }, [summary]),
-      el("div", { class: "mx-chart__plot" }, [svgFromString(p.join(""))]),
+      plot,
     ]);
+  }
+
+  /* ---------- chart tooltip (chart-theme.md, o-chart__tooltip, 0.5.0) ---------- */
+  // A cursor line, a dot on each series and a tooltip with the values at the
+  // nearest step. Pointer only: the plot is not focusable, so the tooltip is
+  // aria-hidden, and the Table view is the keyboard and screen-reader path to
+  // exact values. Touch: a tap shows it, a second tap hides it. Escape hides it.
+  var TOOLTIP_ROWS = 10;
+  var activeTip = null;
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && activeTip) activeTip.hide();
+  });
+
+  function attachTooltip(plot, svg, matrix, g) {
+    var seen = {};
+    var byStep = matrix.map(function (s) {
+      var m = {};
+      (s.values || []).forEach(function (pt) { m[pt[0]] = parseFloat(pt[1]); seen[pt[0]] = true; });
+      return m;
+    });
+    var times = Object.keys(seen).map(Number).sort(function (a, b) { return a - b; });
+    if (!times.length || g.tMax <= g.tMin) return;
+
+    // A tooltip row is narrow, so it names a series by the labels that tell the
+    // series apart (route="/admin"), or by all of them when nothing differs.
+    var varying = {};
+    matrix.forEach(function (s) {
+      Object.keys(s.metric).forEach(function (k) {
+        if (k !== "__name__" && s.metric[k] !== matrix[0].metric[k]) varying[k] = true;
+      });
+      Object.keys(matrix[0].metric).forEach(function (k) {
+        if (k !== "__name__" && s.metric[k] !== matrix[0].metric[k]) varying[k] = true;
+      });
+    });
+    var keys = Object.keys(varying).sort();
+    function rowName(metric) {
+      if (!keys.length) return shortLabels(metric);
+      return keys.map(function (k) { return k + '="' + (metric[k] === undefined ? "" : metric[k]) + '"'; }).join(", ");
+    }
+
+    var NS = "http://www.w3.org/2000/svg";
+    function svgEl(tag, cls) {
+      var n = document.createElementNS(NS, tag);
+      n.setAttribute("class", cls);
+      n.setAttribute("visibility", "hidden");
+      svg.appendChild(n);
+      return n;
+    }
+    var cursor = svgEl("line", "mx-chart__cursor");
+    cursor.setAttribute("y1", g.y0);
+    cursor.setAttribute("y2", g.y1);
+    cursor.setAttribute("stroke-width", "1");
+    var dots = matrix.map(function (s, idx) {
+      var c = svgEl("circle", "o-chart__series--" + seriesNo(idx));
+      c.setAttribute("r", "3");
+      return c;
+    });
+
+    var tip = el("div", { class: "o-chart__tooltip", "aria-hidden": "true" }, []);
+    tip.hidden = true;
+    plot.appendChild(tip);
+    var shown = false;
+    var handle = { hide: hide };
+
+    function nearest(t) {
+      var lo = 0, hi = times.length - 1;
+      while (hi - lo > 1) {
+        var mid = (lo + hi) >> 1;
+        if (times[mid] < t) lo = mid; else hi = mid;
+      }
+      return Math.abs(times[lo] - t) <= Math.abs(times[hi] - t) ? times[lo] : times[hi];
+    }
+
+    function show(clientX, clientY) {
+      var r = svg.getBoundingClientRect();
+      if (!r.width) return;
+      var x = (clientX - r.left) * (g.W / r.width);
+      if (x < g.x0 - 8 || x > g.x1 + 8) { hide(); return; }
+      var t = nearest(g.tMin + (Math.min(Math.max(x, g.x0), g.x1) - g.x0) / (g.x1 - g.x0) * (g.tMax - g.tMin));
+      var cx = g.sx(t).toFixed(1);
+      cursor.setAttribute("x1", cx);
+      cursor.setAttribute("x2", cx);
+      cursor.setAttribute("visibility", "visible");
+
+      clear(tip);
+      tip.appendChild(el("p", { class: "o-chart__tooltip-title" }, [
+        el("time", { datetime: new Date(t * 1000).toISOString() }, [hhmmss(t)]),
+      ]));
+      matrix.forEach(function (s, idx) {
+        var v = byStep[idx][t], has = Object.prototype.hasOwnProperty.call(byStep[idx], t) && isFinite(v);
+        if (has) {
+          dots[idx].setAttribute("cx", cx);
+          dots[idx].setAttribute("cy", g.sy(v).toFixed(1));
+        }
+        dots[idx].setAttribute("visibility", has ? "visible" : "hidden");
+        if (idx < TOOLTIP_ROWS) {
+          tip.appendChild(el("p", { class: "o-chart__tooltip-row" }, [
+            swatch(idx),
+            el("span", { class: "mx-chart__tooltip-name" }, [rowName(s.metric)]),
+            el("span", { class: "o-chart__tooltip-value" }, [has ? fmt(v) : "–"]),
+          ]));
+        }
+      });
+      var more = el("p", { class: "o-chart__tooltip-row o-muted" }, []);
+      tip.appendChild(more);
+      tip.hidden = false;
+      shown = true;
+      activeTip = handle;
+
+      // Fit the plot's height (a phone's plot is 220 px): drop rows from the end
+      // and say how many series are left out.
+      var pr = plot.getBoundingClientRect();
+      var rows = tip.querySelectorAll(".o-chart__tooltip-row:not(.o-muted)");
+      var kept = rows.length;
+      function sayMore() {
+        var left = matrix.length - kept;
+        more.textContent = left > 0 ? "+" + left + " more series in the legend" : "";
+        more.hidden = left <= 0;
+      }
+      sayMore();
+      while (kept > 3 && tip.offsetHeight > pr.height) {
+        tip.removeChild(rows[--kept]);
+        sayMore();
+      }
+
+      // Next to the pointer, flipped to its left near the right edge, and kept
+      // inside the plot so the page never scrolls sideways.
+      var px = clientX - pr.left, py = clientY - pr.top;
+      var tw = tip.offsetWidth, th = tip.offsetHeight;
+      var left = px + 14;
+      if (left + tw > pr.width) left = px - 14 - tw;
+      left = Math.max(0, Math.min(left, pr.width - tw));
+      var top = Math.max(0, Math.min(py - th / 2, pr.height - th));
+      tip.style.left = Math.round(left) + "px";
+      tip.style.top = Math.round(top) + "px";
+    }
+
+    function hide() {
+      tip.hidden = true;
+      cursor.setAttribute("visibility", "hidden");
+      dots.forEach(function (d) { d.setAttribute("visibility", "hidden"); });
+      shown = false;
+      if (activeTip === handle) activeTip = null;
+    }
+
+    svg.addEventListener("pointermove", function (e) { if (e.pointerType !== "touch") show(e.clientX, e.clientY); });
+    svg.addEventListener("pointerleave", function (e) { if (e.pointerType !== "touch") hide(); });
+    svg.addEventListener("pointerdown", function (e) {
+      if (e.pointerType !== "touch") return;
+      if (shown) hide(); else show(e.clientX, e.clientY);
+    });
   }
 
   // rangeTable shows the range result as a table: one row per step (newest
@@ -881,12 +1060,15 @@
       { key: "history", label: "History", hash: "#/alerts/history" },
       { key: "datasources", label: "Datasources", hash: "#/alerts/datasources" },
     ];
-    var nav = el("nav", { class: "mx-tabs", "aria-label": "Alerting" }, tabs.map(function (t) {
-      var a = el("a", { href: t.hash }, [t.label]);
+    // o-tabs as a sub-nav (layout.md, 0.5.0): each tab is its own route, so these stay
+    // links with aria-current. No data-o-tabs: in-page tabs link to #panels, and that
+    // hash would replace the route.
+    var nav = el("nav", { class: "o-tabs", "aria-label": "Alerting" }, tabs.map(function (t) {
+      var a = el("a", { class: "o-tabs__tab", href: t.hash }, [t.label]);
       if (t.key === sub) a.setAttribute("aria-current", "page");
       return a;
     }));
-    var action = sub === "rules" ? el("a", { class: "o-btn o-btn--primary", href: "#/alerts/new" }, ["New rule"]) : null;
+    var action = sub === "rules" ? el("a", { class: "o-btn o-btn--primary", href: "#/alerts/new", id: "mx-new-rule" }, ["New rule"]) : null;
     view.appendChild(pageHead("Alerting", "Alerts", null, action));
     view.appendChild(nav);
   }
@@ -951,18 +1133,20 @@
 
   function ruleActions(r) {
     var wrap = el("span", { class: "mx-actions" }, []);
-    var evalBtn = el("button", { type: "button", class: "o-btn o-btn--secondary", title: "Evaluate now", "aria-label": "Evaluate " + r.name + " now" }, ["Eval"]);
+    var evalBtn = el("button", { type: "button", class: "o-btn o-btn--secondary o-btn--compact", title: "Evaluate now", "aria-label": "Evaluate " + r.name + " now" }, ["Eval"]);
     evalBtn.addEventListener("click", function () {
       apiSend("POST", "/api/v1/alerts/" + r.id + "/evaluate").then(route).catch(alertWindow);
     });
     var verb = r.enabled ? "Disable" : "Enable";
-    var toggle = el("button", { type: "button", class: "o-btn o-btn--secondary", title: verb, "aria-label": verb + " " + r.name }, [verb]);
+    var toggle = el("button", { type: "button", class: "o-btn o-btn--secondary o-btn--compact", title: verb, "aria-label": verb + " " + r.name }, [verb]);
     toggle.addEventListener("click", function () {
       apiSend("POST", "/api/v1/alerts/" + r.id + "/" + (r.enabled ? "disable" : "enable")).then(route).catch(alertWindow);
     });
     var del = confirmButton("Delete", "Delete " + r.name, "Delete rule?",
-      "Delete rule \"" + r.name + "\"? History is retained.", "Delete rule", function () {
-        apiSend("DELETE", "/api/v1/alerts/" + r.id).then(route).catch(alertWindow);
+      "Delete rule \"" + r.name + "\"? History is retained.", "Delete rule", function (btn) {
+        apiSend("DELETE", "/api/v1/alerts/" + r.id).then(function () {
+          dropRow(btn, 6, "No alert rules yet — create one.", "mx-new-rule");
+        }).catch(alertWindow);
       });
     wrap.appendChild(evalBtn);
     wrap.appendChild(toggle);
@@ -1169,7 +1353,7 @@
       list = list || [];
       var rows = list.map(function (d) {
         var acts = el("span", { class: "mx-actions" }, []);
-        var test = el("button", { type: "button", class: "o-btn o-btn--secondary", "aria-label": "Test " + d.name }, ["Test"]);
+        var test = el("button", { type: "button", class: "o-btn o-btn--secondary o-btn--compact", "aria-label": "Test " + d.name }, ["Test"]);
         test.addEventListener("click", function () {
           apiSend("POST", "/api/v1/datasources/" + d.id + "/test")
             .then(function () { toast("ok", "Datasource OK"); })
@@ -1178,8 +1362,10 @@
         acts.appendChild(test);
         if (d.source === "api") {
           acts.appendChild(confirmButton("Delete", "Delete " + d.name, "Delete datasource?",
-            "Delete datasource \"" + d.name + "\"?", "Delete datasource", function () {
-              apiSend("DELETE", "/api/v1/datasources/" + d.id).then(route).catch(alertWindow);
+            "Delete datasource \"" + d.name + "\"?", "Delete datasource", function (btn) {
+              apiSend("DELETE", "/api/v1/datasources/" + d.id).then(function () {
+                dropRow(btn, 5, "No datasources.", "mx-ds-add");
+              }).catch(alertWindow);
             }));
         } else {
           acts.appendChild(el("span", { class: "mx-attr" }, ["read-only"]));
@@ -1221,7 +1407,7 @@
       if (authSel.value === "basic") { body.basic_user = user.value; body.basic_pass = cred.value; }
       apiSend("POST", "/api/v1/datasources", body).then(route).catch(err.show);
     });
-    var titleId = nextId("mx-ds");
+    var titleId = "mx-ds-add"; // also the focus target after the last datasource is deleted
     return el("section", { class: "mx-panel mx-form", "aria-labelledby": titleId }, [
       el("h2", { class: "mx-panel__title", id: titleId }, ["Add a datasource"]),
       el("div", { class: "mx-form__row" }, [field("Name", name), field("URL", url)]),

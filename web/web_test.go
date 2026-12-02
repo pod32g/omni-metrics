@@ -101,6 +101,18 @@ func TestOmniUI050ComponentsShip(t *testing.T) {
 			t.Errorf("app.js missing %q", want)
 		}
 	}
+	// Eval and Enable/Disable refresh the rules table in place and keep focus on
+	// the acted-on button by rule id, instead of re-rendering the view (route).
+	for _, want := range []string{`"data-rule-id": r.id, "data-action": "eval"`, `"data-rule-id": r.id, "data-action": "toggle"`, `refresh("eval")`, `refresh("toggle")`} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js missing %s", want)
+		}
+	}
+	for _, gone := range []string{`/evaluate").then(route)`, `"disable" : "enable")).then(route)`} {
+		if strings.Contains(js, gone) {
+			t.Errorf("app.js still re-renders the view after a row action: %s", gone)
+		}
+	}
 	css := get(t, "/styles.css").Body.String()
 	for _, gone := range []string{".mx-tabs", ".mx-ac {", ".mx-ac__"} {
 		if strings.Contains(css, gone) {

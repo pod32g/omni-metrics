@@ -1105,7 +1105,11 @@
     return idx;
   }
 
-  function renderRulesList(view) {
+  // renderRulesList draws the rules table into view. Called again with focusAfter
+  // ({ id, action }) after Eval or Enable/Disable, it refreshes the table in place:
+  // the old table stays until the new one is built, and the same task swaps it in
+  // and focuses the acted-on button by rule id, so focus never falls to <body>.
+  function renderRulesList(view, focusAfter) {
     Promise.all([api("/api/v1/alerts"), api("/api/v1/alerts/active")]).then(function (res) {
       var rules = res[0] || [], idx = ruleStateIndex(res[1] || []);
       var rows = rules.map(function (r) {
@@ -1124,24 +1128,38 @@
           el("td", {}, [stateChip(st.state)]),
           el("td", { class: "o-table__num" }, [st.value == null ? "—" : fmt(st.value)]),
           el("td", { class: "o-table__num" }, [r.evaluation_interval_seconds + "s"]),
-          el("td", { class: "o-table__actions" }, [ruleActions(r)]),
+          el("td", { class: "o-table__actions" }, [ruleActions(r, view)]),
         ]);
       });
       if (!rows.length) rows = [emptyRow(6, "No alert rules yet — create one.")];
-      view.appendChild(table("Alert rules", ["Rule", "Severity", "State", { text: "Value", num: true }, { text: "Every", num: true }, { text: "Actions", actions: true }], rows));
+      var wrap = table("Alert rules", ["Rule", "Severity", "State", { text: "Value", num: true }, { text: "Every", num: true }, { text: "Actions", actions: true }], rows);
+      var old = view.querySelector(":scope > .o-table-wrap");
+      if (old) view.replaceChild(wrap, old); else view.appendChild(wrap);
+      if (focusAfter) {
+        var again = wrap.querySelector('[data-rule-id="' + CSS.escape(focusAfter.id) + '"][data-action="' + focusAfter.action + '"]');
+        if (again) again.focus();
+      }
     }).catch(function (e) { alertsError(view, e); });
   }
 
-  function ruleActions(r) {
+  // ruleActions builds a rule's row buttons. Eval and Enable/Disable refresh the
+  // table in place and keep focus on the same button (found by rule id and action;
+  // Disable becomes Enable), instead of re-rendering the whole view.
+  function ruleActions(r, view) {
     var wrap = el("span", { class: "mx-actions" }, []);
-    var evalBtn = el("button", { type: "button", class: "o-btn o-btn--secondary o-btn--compact", title: "Evaluate now", "aria-label": "Evaluate " + r.name + " now" }, ["Eval"]);
+    function refresh(action) {
+      return function () { renderRulesList(view, { id: r.id, action: action }); };
+    }
+    var evalBtn = el("button", { type: "button", class: "o-btn o-btn--secondary o-btn--compact", title: "Evaluate now", "aria-label": "Evaluate " + r.name + " now",
+      "data-rule-id": r.id, "data-action": "eval" }, ["Eval"]);
     evalBtn.addEventListener("click", function () {
-      apiSend("POST", "/api/v1/alerts/" + r.id + "/evaluate").then(route).catch(alertWindow);
+      apiSend("POST", "/api/v1/alerts/" + r.id + "/evaluate").then(refresh("eval")).catch(alertWindow);
     });
     var verb = r.enabled ? "Disable" : "Enable";
-    var toggle = el("button", { type: "button", class: "o-btn o-btn--secondary o-btn--compact", title: verb, "aria-label": verb + " " + r.name }, [verb]);
+    var toggle = el("button", { type: "button", class: "o-btn o-btn--secondary o-btn--compact", title: verb, "aria-label": verb + " " + r.name,
+      "data-rule-id": r.id, "data-action": "toggle" }, [verb]);
     toggle.addEventListener("click", function () {
-      apiSend("POST", "/api/v1/alerts/" + r.id + "/" + (r.enabled ? "disable" : "enable")).then(route).catch(alertWindow);
+      apiSend("POST", "/api/v1/alerts/" + r.id + "/" + (r.enabled ? "disable" : "enable")).then(refresh("toggle")).catch(alertWindow);
     });
     var del = confirmButton("Delete", "Delete " + r.name, "Delete rule?",
       "Delete rule \"" + r.name + "\"? History is retained.", "Delete rule", function (btn) {

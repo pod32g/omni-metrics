@@ -1229,7 +1229,20 @@
     ]);
   }
 
+  // The skip link must not change the hash: the router reads it, and "#view"
+  // would render the Graph page. Move focus into <main> instead.
+  function initSkipLink() {
+    var skip = document.querySelector(".mx-skip");
+    if (!skip) return;
+    skip.addEventListener("click", function (e) {
+      e.preventDefault();
+      var view = document.getElementById("view");
+      if (view) view.focus();
+    });
+  }
+
   /* ---------- boot ---------- */
+  initSkipLink();
   initConfirm();
   window.addEventListener("hashchange", route);
   window.addEventListener("resize", onResize);

@@ -2,22 +2,13 @@
    operator profile). This file only lays out the console's own pieces that
    the components lack. Every colour is an Omni UI semantic token (--omni-*)
    and the fonts are the system stacks: there are no colours or fonts of the
-   console's own. Buttons are o-btn, fields o-field/o-input, tables o-table,
-   statuses o-tag (a glyph and a word), the chart o-chart. Product classes are
-   prefixed mx-. */
+   console's own. The shell is o-shell with o-shell__topnav and o-skip,
+   buttons o-btn, fields o-field/o-input, tables o-table, statuses o-dot (a
+   glyph and a word), the chart o-chart with an o-legend. Product classes are
+   prefixed mx-. Omni UI 0.4.0 replaced this file's former top-nav, chart and
+   operator-table workarounds. */
 
-/* ---- skip link (app-shell.md) ---- */
-.mx-skip {
-  position: absolute; left: var(--omni-space-4); top: -100px; z-index: 100;
-  padding: var(--omni-space-2) var(--omni-space-3); border-radius: var(--omni-radius-control);
-  background: var(--omni-color-bg-surface-raised); color: var(--omni-color-text-primary);
-}
-.mx-skip:focus { top: var(--omni-space-2); }
-
-/* ---- app bar: the top-bar shell. o-shell__nav is a sidebar column in 0.2.3,
-   so the top nav is laid out here (gap reported to omni-ui). ---- */
-.mx-bar { gap: var(--omni-space-5); }
-.mx-brand { padding: 0; flex: none; }
+/* ---- app bar (o-shell__bar with o-shell__topnav) ---- */
 .mx-gauge { flex: none; }
 .mx-gauge__ring { stroke: var(--omni-color-border-strong); }
 .mx-gauge__needle { stroke: var(--omni-color-accent-text); }
@@ -25,19 +16,16 @@
 .mx-wordmark { font-weight: 400; color: var(--omni-color-text-secondary); }
 .mx-wordmark b { font-weight: 700; color: var(--omni-color-text-primary); }
 
-.mx-nav, .mx-tabs { display: flex; gap: 2px; }
-.mx-nav a, .mx-tabs a {
+/* ---- Alerts sub-tabs (Rules / Active / History / Datasources): links that
+   switch the view. Omni UI has no tabs or sub-nav component yet (requested). ---- */
+.mx-tabs { display: flex; gap: 2px; }
+.mx-tabs a {
   display: inline-flex; align-items: center; min-height: var(--omni-density-control);
   padding: 0 var(--omni-space-3); border-radius: var(--omni-radius-control);
   color: var(--omni-color-text-secondary); font-weight: 500; text-decoration: none; white-space: nowrap;
 }
-.mx-nav a:hover, .mx-tabs a:hover { background: var(--omni-color-bg-hover); color: var(--omni-color-text-primary); }
-.mx-nav a[aria-current="page"], .mx-tabs a[aria-current="page"] {
-  background: var(--omni-color-bg-selected); color: var(--omni-color-accent-text); font-weight: 600;
-}
-
-.mx-bar__end { display: flex; align-items: center; gap: var(--omni-space-3); margin-left: auto; }
-.mx-switcher { margin: 0; }
+.mx-tabs a:hover { background: var(--omni-color-bg-hover); color: var(--omni-color-text-primary); }
+.mx-tabs a[aria-current="page"] { background: var(--omni-color-bg-selected); color: var(--omni-color-accent-text); font-weight: 600; }
 
 /* ---- layout: one scroller per view ---- */
 .mx-view { display: flex; flex-direction: column; gap: var(--omni-space-4); }
@@ -90,21 +78,16 @@
 .mx-chart { margin: 0; padding: var(--omni-space-3) var(--omni-space-3) var(--omni-space-1); }
 .mx-chart__plot svg { display: block; }
 .mx-chart text { font-family: var(--omni-font-family-mono); font-size: var(--omni-type-data); font-variant-numeric: tabular-nums; }
-.mx-chart__baseline { stroke: var(--omni-color-border-strong); }
-.mx-chart__area { stroke: none; fill-opacity: 0.08; }
-.mx-chart__line--alt { stroke-dasharray: 6 3; } /* series 9 and on reuse a colour, so they also change line style */
 .mx-chart__table { max-height: 340px; }
 
-.mx-legend {
+.mx-legend { /* the o-legend list, laid out as the panel's footer row */
   display: flex; flex-wrap: wrap; align-items: center; gap: var(--omni-space-2) var(--omni-space-4);
   padding: var(--omni-space-2) var(--omni-space-3); border-top: var(--omni-border-width-hairline) solid var(--omni-color-border-subtle);
   font-family: var(--omni-font-family-mono); font-size: var(--omni-type-data);
 }
 .mx-legend:empty { display: none; }
-.mx-legend__item { display: inline-flex; align-items: center; gap: var(--omni-space-2); min-width: 0; }
 .mx-legend__name { color: var(--omni-color-text-secondary); overflow-wrap: anywhere; }
 .mx-legend__val { font-weight: 600; color: var(--omni-color-text-primary); }
-.mx-swatch { flex: none; display: block; }
 
 /* ---- tables ---- */
 .mx-series { display: inline-flex; align-items: center; gap: var(--omni-space-2); }
@@ -115,9 +98,6 @@
 .mx-row--disabled > td { color: var(--omni-color-text-secondary); }
 .mx-transition { display: inline-flex; align-items: center; gap: var(--omni-space-1); }
 .mx-actions { display: inline-flex; align-items: center; gap: var(--omni-space-1); justify-content: flex-end; }
-/* Workaround (reported to omni-ui): in operator mode o-table sets the whole table
-   in mono and o-btn inherits it, so row buttons get the data face. Controls stay sans. */
-.o-table .o-btn { font-family: var(--omni-font-family-sans); }
 .mx-attr { color: var(--omni-color-text-secondary); }
 .mx-empty { padding: var(--omni-space-6) var(--omni-space-4); text-align: center; color: var(--omni-color-text-secondary); white-space: normal; }
 td.mx-empty { height: auto; }
@@ -143,8 +123,6 @@ td.mx-empty { height: auto; }
 
 /* ---- narrow screens (app-shell.md: under 900 px the bar wraps; the page never scrolls sideways) ---- */
 @media (max-width: 899px) {
-  .o-shell__bar.mx-bar { flex-wrap: wrap; height: auto; min-height: var(--omni-layout-appbar); padding-block: var(--omni-space-2); row-gap: var(--omni-space-2); }
-  .mx-nav { order: 3; width: 100%; overflow-x: auto; }
   .mx-query { flex-wrap: wrap; }
   .mx-query__field { flex-basis: 100%; }
 }

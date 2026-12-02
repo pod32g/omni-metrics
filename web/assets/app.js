@@ -1,11 +1,11 @@
-/* omni-metrics console — dependency-free SPA on Omni UI 0.2.3 (tint cobalt,
+/* omni-metrics console — dependency-free SPA on Omni UI 0.4.0 (tint cobalt,
    operator profile). Talks to the Prometheus-compatible API and renders a
    hand-rolled SVG chart.
 
    Colours never come from JavaScript. The chart carries Omni UI class names
    only (o-chart__grid, o-chart__axis, o-chart__series--1…8), so it follows
    the tokens with no computed-style bridge in JavaScript (chart-theme.md). Statuses are
-   o-tag: a glyph and a word (ADR 0004).
+   o-dot: a glyph and a word (ADR 0004).
 
    Note: all label/metric strings from the API are inserted via textContent (DOM
    text nodes), never as markup. The only string->DOM conversion is the chart
@@ -84,11 +84,12 @@
   /* ---------- Omni UI pieces ---------- */
   var GLYPHS = { critical: "■", warning: "▲", ok: "●", info: "◆", neutral: "○" };
 
-  // tag renders a status as glyph + word (status-tag.md). Rows use the plain
-  // (dot-weight) variant, as the operator showcase does.
+  // tag renders a status as glyph + word with the dot variant (status-tag.md):
+  // the glyph carries the colour and the word stays in the text colour, as
+  // operator rows use it.
   function tag(status, word) {
-    var cls = "o-tag o-tag--plain" + (status !== "neutral" ? " o-tag--" + status : "");
-    return el("span", { class: cls }, [el("span", { class: "o-tag__glyph", "aria-hidden": "true" }, [GLYPHS[status]]), word]);
+    var cls = "o-dot" + (status !== "neutral" ? " o-dot--" + status : "");
+    return el("span", { class: cls }, [el("span", { class: "o-dot__glyph", "aria-hidden": "true" }, [GLYPHS[status]]), word]);
   }
 
   function notice(message) {
@@ -100,7 +101,7 @@
 
   function toast(tone, message) {
     if (window.omni && window.omni.toast) {
-      window.omni.toast({ tone: tone, message: message, action: tone === "critical" ? { label: "Dismiss" } : null });
+      window.omni.toast({ tone: tone, message: message }); // a critical toast stays, with its own close button
     } else {
       window.alert(message);
     }
@@ -150,22 +151,24 @@
     return fs;
   }
 
-  // swatch draws a series key with the same o-chart classes as the chart line.
+  // swatch keys a series with the o-legend swatch of its colour; series 9 and
+  // on reuse colours 1-8, so their swatch is a dashed line like their chart line.
   function swatch(idx) {
-    var cls = "o-chart__series--" + ((idx % SERIES_COUNT) + 1) + " o-chart__line" + (idx >= SERIES_COUNT ? " mx-chart__line--alt" : "");
-    return svgFromString('<svg xmlns="http://www.w3.org/2000/svg" class="o-chart mx-swatch" width="16" height="4" viewBox="0 0 16 4" aria-hidden="true">' +
-      '<line x1="1" y1="2" x2="15" y2="2" stroke-linecap="round" class="' + cls + '"/></svg>');
+    var cls = "o-legend__swatch o-legend__swatch--" + ((idx % SERIES_COUNT) + 1) + (idx >= SERIES_COUNT ? " o-legend__swatch--dashed" : "");
+    return el("span", { class: cls, "aria-hidden": "true" }, []);
   }
 
   /* ---------- confirm dialog (dialog.md) ---------- */
-  // One <dialog id="mx-confirm"> in index.html. omni-ui.js opens it from the
-  // trigger's data-o-dialog, focuses Cancel, closes it from data-o-close and
-  // returns focus; this file fills in the words and runs the action on confirm.
+  // One <dialog id="mx-confirm"> in index.html. omni-ui.js (0.4.0) opens it
+  // from the trigger's data-o-dialog, gives late-added triggers aria-haspopup
+  // and aria-expanded, resets returnValue on open, focuses Cancel, closes it
+  // from data-o-close and returns focus; this file fills in the words and runs
+  // the action on confirm.
   var pendingConfirm = null;
 
   function confirmButton(label, ariaLabel, title, body, okLabel, run) {
     var b = el("button", { type: "button", class: "o-btn o-btn--secondary", "data-o-dialog": "mx-confirm",
-      "aria-haspopup": "dialog", "aria-expanded": "false", "aria-label": ariaLabel }, [label]);
+      "aria-label": ariaLabel }, [label]);
     b.addEventListener("click", function (e) {
       var dlg = document.getElementById("mx-confirm");
       if (!dlg || !dlg.showModal || !window.omni) {
@@ -174,7 +177,6 @@
         if (window.confirm(body)) run();
         return;
       }
-      dlg.returnValue = ""; // Escape keeps the last returnValue, so reset it for every open
       document.getElementById("mx-confirm-title").textContent = title;
       document.getElementById("mx-confirm-body").textContent = body;
       document.getElementById("mx-confirm-ok").textContent = okLabel;
@@ -296,7 +298,7 @@
     view.appendChild(el("section", { class: "mx-panel", "aria-label": "Range query" }, [
       el("div", { class: "mx-panel__head" }, [viewSwitch, el("div", { class: "mx-meta", id: "chart-meta" }, [])]),
       el("div", { id: "chart-area" }, []),
-      el("div", { class: "mx-legend", id: "legend" }, []),
+      el("ul", { class: "o-legend mx-legend", id: "legend", "aria-label": "Series" }, []),
     ]));
 
     view.appendChild(el("section", { class: "mx-panel", "aria-labelledby": "instant-title" }, [
@@ -613,7 +615,7 @@
     if (legend) {
       matrix.forEach(function (s, idx) {
         var vals = s.values || [];
-        legend.appendChild(el("div", { class: "mx-legend__item" }, [
+        legend.appendChild(el("li", { class: "o-legend__item" }, [
           swatch(idx),
           el("span", { class: "mx-legend__name" }, [shortLabels(s.metric)]),
           el("span", { class: "mx-legend__val" }, [vals.length ? fmt(vals[vals.length - 1][1]) : "–"]),
@@ -652,7 +654,7 @@
     var yTicks = 4;
     for (var i = 0; i <= yTicks; i++) {
       var v = vMin + (vMax - vMin) * (i / yTicks), y = sy(v);
-      p.push('<line class="o-chart__grid' + (i === 0 ? ' mx-chart__baseline' : '') + '" x1="' + x0 + '" y1="' + y.toFixed(1) + '" x2="' + x1 + '" y2="' + y.toFixed(1) + '" stroke-width="1"/>');
+      p.push('<line class="' + (i === 0 ? 'o-chart__baseline' : 'o-chart__grid') + '" x1="' + x0 + '" y1="' + y.toFixed(1) + '" x2="' + x1 + '" y2="' + y.toFixed(1) + '" stroke-width="1"/>');
       p.push('<text class="o-chart__axis" x="' + (x0 - 10) + '" y="' + (y + 4).toFixed(1) + '" text-anchor="end">' + esc(fmt(v)) + '</text>');
     }
     var xTicks = W < 600 ? 3 : 6;
@@ -667,14 +669,14 @@
       var line = coords.join(" ");
       if (idx === 0 && coords.length > 1) {
         var areaPoly = line + " " + sx(s.values[s.values.length - 1][0]).toFixed(1) + "," + y1 + " " + sx(s.values[0][0]).toFixed(1) + "," + y1;
-        p.push('<polygon class="' + cls + ' mx-chart__area" points="' + areaPoly + '"/>');
+        p.push('<polygon class="' + cls + ' o-chart__area" points="' + areaPoly + '"/>');
       }
       if (coords.length === 1) {
         // A single sample draws no line; mark it so the series is not invisible.
         var xy = coords[0].split(",");
         p.push('<circle class="' + cls + '" cx="' + xy[0] + '" cy="' + xy[1] + '" r="2.5"/>');
       } else if (coords.length) {
-        p.push('<polyline class="' + cls + ' o-chart__line' + (idx >= SERIES_COUNT ? ' mx-chart__line--alt' : '') + '" points="' + line + '" stroke-linecap="round"/>');
+        p.push('<polyline class="' + cls + ' o-chart__line' + (idx >= SERIES_COUNT ? ' o-chart__line--dashed' : '') + '" points="' + line + '" stroke-linecap="round"/>');
       }
     });
     p.push("</svg>");
@@ -1232,7 +1234,7 @@
   // The skip link must not change the hash: the router reads it, and "#view"
   // would render the Graph page. Move focus into <main> instead.
   function initSkipLink() {
-    var skip = document.querySelector(".mx-skip");
+    var skip = document.querySelector(".o-skip");
     if (!skip) return;
     skip.addEventListener("click", function (e) {
       e.preventDefault();

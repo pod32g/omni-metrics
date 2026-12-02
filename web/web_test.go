@@ -69,8 +69,8 @@ func TestQueryUXShips(t *testing.T) {
 // and updating these hashes and the version.
 func TestOmniUIBundleIsTheReleaseUnedited(t *testing.T) {
 	cases := []struct{ path, contentType, header, sha string }{
-		{"/omni-ui.css", "text/css", "/*! Omni UI CSS 0.2.3 ", "c55e37120f2fb582825c51745ba08bace35225a79b376715d71d193533b0bdae"},
-		{"/omni-ui.js", "javascript", "/*! Omni UI JS 0.2.3 ", "a3ef33869a81c9de9edc6925be804e4014ff27c3e615b6e8ec840e2c2e05e110"},
+		{"/omni-ui.css", "text/css", "/*! Omni UI CSS 0.4.0 ", "686f8b38c634bedb9b115d3edfef7dacc653e8458d7d21107748b3de2d642847"},
+		{"/omni-ui.js", "javascript", "/*! Omni UI JS 0.4.0 ", "c229e8388a4c2f5dec950125b570eb6c33535ba98fe2da5ac7d0b59b0b3f1722"},
 	}
 	for _, tc := range cases {
 		rec := get(t, tc.path)

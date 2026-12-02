@@ -1,17 +1,41 @@
-/*! Omni UI JS 0.2.3 (omni-ui, ADR 0007). Copy this file in; do not edit it in the product.
+/*! Omni UI JS 0.4.0 (omni-ui, ADR 0007). Copy this file in; do not edit it in the product.
  *  Built from tokens/ + packages/css/omni-ui.css by tools/build_tokens.py. */
-/* Omni UI behaviour: theme choice, dialogs, toasts and the omni/ palette.
+/* Omni UI behaviour: theme choice and its change event, token lookup, dialogs, toasts and the omni/ palette.
  * Optional: every component works server-rendered without it (docs/components/*.md, no-JS fallbacks).
  * Load as an external file (CSP: no inline script). Chromium 94 floor. No dependencies. */
 (function () {
   'use strict';
   var doc = document, root = doc.documentElement;
   var THEME_KEY = 'omni-theme', OLD_THEME_KEY = 'omni-ui-theme'; /* segmented-control.md; the old key is read once */
+  var darkQuery = window.matchMedia ? window.matchMedia('(prefers-color-scheme: dark)') : null;
 
   /* ---------- Theme (segmented-control.md): light | dark | system ---------- */
   function applyTheme(choice) {
     if (choice === 'light' || choice === 'dark') root.setAttribute('data-theme', choice);
     else root.removeAttribute('data-theme');
+  }
+  /* The theme the tokens resolve to, worked out as tokens.css does: operator and tv are always dark. */
+  function themeState() {
+    var t = root.getAttribute('data-theme'), choice = t === 'light' || t === 'dark' ? t : 'system';
+    var theme = choice !== 'system' ? choice : (darkQuery && darkQuery.matches ? 'dark' : 'light');
+    if (root.getAttribute('data-profile') === 'operator' || root.getAttribute('data-scale') === 'tv') theme = 'dark';
+    return { theme: theme, choice: choice };
+  }
+  /* omni:themechange on document, once per change of { theme, choice } (0.4.0). Third-party widgets
+     (Blockly, chart libraries) listen for it and re-read omni.token() instead of polling. */
+  var lastTheme = null;
+  function notifyTheme() {
+    var now = themeState(), before = lastTheme;
+    if (before && before.theme === now.theme && before.choice === now.choice) return;
+    lastTheme = now;
+    if (!before || typeof window.CustomEvent !== 'function') return;  /* the first reading at load is silent */
+    doc.dispatchEvent(new CustomEvent('omni:themechange', { detail: { theme: now.theme, choice: now.choice } }));
+  }
+  /* The resolved value of --omni-<name> on el (default <html>), trimmed: omni.token('color-accent-fill'). */
+  function token(name, el) {
+    var prop = String(name);
+    if (prop.indexOf('--') !== 0) prop = '--omni-' + prop;
+    return window.getComputedStyle(el || root).getPropertyValue(prop).trim();
   }
   function readTheme() {
     try {
@@ -22,13 +46,23 @@
     } catch (e) { return 'system'; }
   }
   applyTheme(readTheme());
+  notifyTheme();
   doc.addEventListener('change', function (ev) {
     var t = ev.target;
     if (t && t.name === 'o-theme') {
       applyTheme(t.value);
       try { localStorage.setItem(THEME_KEY, t.value); } catch (e) { /* private mode: keep for this page only */ }
+      notifyTheme();
     }
   });
+  if (darkQuery) {
+    if (darkQuery.addEventListener) darkQuery.addEventListener('change', notifyTheme);
+    else if (darkQuery.addListener) darkQuery.addListener(notifyTheme);  /* older Chromium and Safari */
+  }
+  /* Catches products that set the attributes themselves; changes made above were already announced. */
+  if (window.MutationObserver) {
+    new MutationObserver(notifyTheme).observe(root, { attributes: true, attributeFilter: ['data-theme', 'data-profile', 'data-scale'] });
+  }
   function syncThemeControls() {
     var v = readTheme();
     doc.querySelectorAll('input[name="o-theme"]').forEach(function (i) { i.checked = i.value === v; });
@@ -40,9 +74,11 @@
     var opener = ev.target.closest && ev.target.closest('[data-o-dialog]');
     if (opener) {
       var dlg = doc.getElementById(opener.getAttribute('data-o-dialog'));
+      markTrigger(opener);                       /* triggers a SPA adds later get their ARIA here (0.4.0) */
       if (dlg && dlg.showModal) {
         ev.preventDefault();
         lastTrigger = opener;
+        dlg.returnValue = '';                      /* so Escape after an earlier confirm never reads as a confirm */
         dlg.showModal();
         setExpanded(dlg.id, true);
         var first = dlg.querySelector('[autofocus]') || dlg.querySelector('.o-btn--secondary') || dlg.querySelector('button');
@@ -70,16 +106,22 @@
     if (!id) return;
     triggersFor(id).forEach(function (t) { t.setAttribute('aria-expanded', open ? 'true' : 'false'); });
   }
-  function markTriggers() {
-    doc.querySelectorAll('[data-o-dialog], [data-o-palette]').forEach(function (t) {
-      t.setAttribute('aria-haspopup', 'dialog');
-      if (!t.hasAttribute('aria-expanded')) t.setAttribute('aria-expanded', 'false');
-    });
+  var TRIGGER = '[data-o-dialog], [data-o-palette]';
+  function markTrigger(t) {
+    t.setAttribute('aria-haspopup', 'dialog');
+    if (!t.hasAttribute('aria-expanded')) t.setAttribute('aria-expanded', 'false');
   }
+  function markTriggers() { doc.querySelectorAll(TRIGGER).forEach(markTrigger); }
+  /* Triggers rendered after load (SPA rows) are marked when focus reaches them, before a screen reader names them. */
+  doc.addEventListener('focusin', function (ev) {
+    var t = ev.target && ev.target.closest && ev.target.closest(TRIGGER);
+    if (t) markTrigger(t);
+  });
 
   /* ---------- Toasts (notice-toast.md) ---------- */
   var GLYPH = { critical: '■', warning: '▲', ok: '●', info: '◆', neutral: '○' };
   var DWELL = 6000, DWELL_ACTION = 10000; /* time.dwell.notice / time.dwell.action */
+  function pageLang(el) { return (((el && el.closest && el.closest('[lang]')) || root).getAttribute('lang') || 'es').toLowerCase(); }
   function region() {
     var r = doc.querySelector('.o-toast-region');
     if (!r) { r = doc.createElement('div'); r.className = 'o-toast-region'; doc.body.appendChild(r); }
@@ -100,9 +142,18 @@
       b.addEventListener('click', function () { if (opts.action.onClick) opts.action.onClick(); dismiss(); });
       el.appendChild(b);
     }
-    r.appendChild(el);
     var timer = null, sticky = tone === 'critical';
+    /* A sticky (critical) toast always has a way out: a close button, as OmniToast has on Apple (0.4.0). */
+    if (sticky) {
+      var c = doc.createElement('button'); c.type = 'button'; c.className = 'o-toast__close';
+      c.setAttribute('aria-label', pageLang(r).indexOf('es') === 0 ? 'Cerrar' : 'Close');
+      c.textContent = '×';
+      c.addEventListener('click', function () { dismiss(); });
+      el.appendChild(c);
+    }
+    r.appendChild(el);
     function dismiss() { clearTimeout(timer); if (el.parentNode) el.parentNode.removeChild(el); }
+    el.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') dismiss(); });  /* notice-toast.md: Escape inside the toast */
     function arm() { if (!sticky) timer = setTimeout(dismiss, opts.action ? DWELL_ACTION : DWELL); }
     el.addEventListener('mouseenter', function () { clearTimeout(timer); });
     el.addEventListener('mouseleave', arm);
@@ -150,12 +201,12 @@
       if (count) count.textContent = countLabel(shown.length);
     }
     function countLabel(n) {
-      var lang = ((dlg.closest('[lang]') || root).getAttribute('lang') || 'es').toLowerCase();
+      var lang = pageLang(dlg);
       if (lang.indexOf('es') === 0) return n === 1 ? '1 resultado' : n + ' resultados';
       return n === 1 ? '1 result' : n + ' results';
     }
     function go(d) { if (d) window.location.href = d.href || ('http://omni/' + d.name); }
-    function open() { input.value = ''; active = 0; render(); dlg.showModal(); setExpanded(dlg.id, true); input.focus(); }
+    function open() { input.value = ''; active = 0; render(); dlg.returnValue = ''; dlg.showModal(); setExpanded(dlg.id, true); input.focus(); }
     input.addEventListener('input', function () { active = 0; render(); });
     input.addEventListener('keydown', function (ev) {
       if (ev.key === 'ArrowDown') { active = Math.min(active + 1, shown.length - 1); render(); ev.preventDefault(); }
@@ -178,6 +229,12 @@
   if (doc.readyState === 'loading') doc.addEventListener('DOMContentLoaded', ready); else ready();
   window.omni = window.omni || {};
   window.omni.toast = toast;
-  window.omni.setTheme = function (v) { applyTheme(v); try { localStorage.setItem(THEME_KEY, v); } catch (e) {} syncThemeControls(); };
+  window.omni.setTheme = function (v) {
+    applyTheme(v);
+    try { localStorage.setItem(THEME_KEY, v); } catch (e) {}
+    syncThemeControls();
+    notifyTheme();
+  };
+  window.omni.token = token;
 })();
-window.omni.version = "0.2.3";
+window.omni.version = "0.4.0";

@@ -1,16 +1,21 @@
-/* omni-metrics console — dependency-free SPA.
-   Talks to the Prometheus-compatible API and renders a hand-rolled SVG chart.
-   Theming is via the data-theme attribute; chart colors are read from CSS vars
-   so the graph adapts to the active theme.
+/* omni-metrics console — dependency-free SPA on Omni UI 0.2.3 (tint cobalt,
+   operator profile). Talks to the Prometheus-compatible API and renders a
+   hand-rolled SVG chart.
+
+   Colours never come from JavaScript. The chart carries Omni UI class names
+   only (o-chart__grid, o-chart__axis, o-chart__series--1…8), so it follows
+   the tokens with no computed-style bridge in JavaScript (chart-theme.md). Statuses are
+   o-tag: a glyph and a word (ADR 0004).
 
    Note: all label/metric strings from the API are inserted via textContent (DOM
    text nodes), never as markup. The only string->DOM conversion is the chart
-   SVG, which is built solely from numbers, colors, and time labels we compute —
-   no untrusted content — and is parsed with DOMParser rather than innerHTML. */
+   SVG and its legend swatches, which are built solely from numbers, class
+   names, ids and time labels we compute — no untrusted content — and are
+   parsed with DOMParser rather than innerHTML. */
 (function () {
   "use strict";
 
-  var SERIES_VARS = ["--c1", "--c2", "--c3", "--c4", "--c5", "--c6", "--c7", "--c8"];
+  var SERIES_COUNT = 8; // color.series.1–8, as o-chart__series--1…8
   var DEFAULT_QUERY = "rate(omni_http_requests_total[1m])";
   var RANGES = [
     { label: "Last 15 min", seconds: 900 },
@@ -19,8 +24,13 @@
     { label: "Last 24 hours", seconds: 86400 },
   ];
 
-  var state = { query: DEFAULT_QUERY, rangeSeconds: 3600 };
+  // view: "graph" draws the chart; "table" shows the same range data as a table
+  // (chart-theme.md: the keyboard and screen-reader path for exact values).
+  var state = { query: DEFAULT_QUERY, rangeSeconds: 3600, view: "graph" };
   var lastResult = null;
+  // Series colour index keyed by the series' labels, so the chart, the legend,
+  // the range table and the instant table agree on a series' colour.
+  var colourIndex = {};
 
   // Autocomplete vocabulary: the supported PromQL functions/aggregations/keywords
   // (the engine is a documented subset) plus metric and label names fetched live.
@@ -42,10 +52,12 @@
   function el(tag, attrs, children) {
     var e = document.createElement(tag);
     if (attrs) Object.keys(attrs).forEach(function (k) {
+      if (attrs[k] == null) return;
       if (k === "class") e.className = attrs[k];
       else e.setAttribute(k, attrs[k]);
     });
     (children || []).forEach(function (c) {
+      if (c == null) return;
       e.appendChild(typeof c === "string" ? document.createTextNode(c) : c);
     });
     return e;
@@ -58,35 +70,127 @@
     return document.importNode(doc.documentElement, true);
   }
 
-  function icon(markup) {
-    var span = el("span", {});
-    span.style.display = "inline-flex";
+  function icon(markup, cls) {
+    var span = el("span", { class: cls || "mx-icon", "aria-hidden": "true" });
     span.appendChild(svgFromString(markup));
     return span;
   }
 
-  function cssVar(name) {
-    return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+  var uid = 0;
+  function nextId(prefix) { uid++; return prefix + "-" + uid; }
+
+  function errText(err) { return String((err && err.message) || err); }
+
+  /* ---------- Omni UI pieces ---------- */
+  var GLYPHS = { critical: "■", warning: "▲", ok: "●", info: "◆", neutral: "○" };
+
+  // tag renders a status as glyph + word (status-tag.md). Rows use the plain
+  // (dot-weight) variant, as the operator showcase does.
+  function tag(status, word) {
+    var cls = "o-tag o-tag--plain" + (status !== "neutral" ? " o-tag--" + status : "");
+    return el("span", { class: cls }, [el("span", { class: "o-tag__glyph", "aria-hidden": "true" }, [GLYPHS[status]]), word]);
   }
 
-  /* ---------- theme ---------- */
-  function initTheme() {
-    var saved = null;
-    try { saved = localStorage.getItem("omni-theme"); } catch (e) {}
-    if (!saved) {
-      saved = window.matchMedia && window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+  function notice(message) {
+    return el("div", { class: "o-notice o-notice--critical", role: "alert" }, [
+      el("span", { class: "o-notice__glyph", "aria-hidden": "true" }, ["■"]),
+      el("div", { class: "o-notice__content" }, [el("p", { class: "o-notice__message" }, [message])]),
+    ]);
+  }
+
+  function toast(tone, message) {
+    if (window.omni && window.omni.toast) {
+      window.omni.toast({ tone: tone, message: message, action: tone === "critical" ? { label: "Dismiss" } : null });
+    } else {
+      window.alert(message);
     }
-    document.documentElement.setAttribute("data-theme", saved);
-    var toggle = document.getElementById("theme-toggle");
-    if (toggle) {
-      toggle.addEventListener("click", function () {
-        var cur = document.documentElement.getAttribute("data-theme");
-        var next = cur === "dark" ? "light" : "dark";
-        document.documentElement.setAttribute("data-theme", next);
-        try { localStorage.setItem("omni-theme", next); } catch (e) {}
-        if (location.hash.indexOf("graph") >= 0 && lastResult) renderChartInto(lastResult);
-      });
-    }
+  }
+
+  function alertWindow(err) { toast("critical", errText(err)); }
+
+  // table builds an o-table in a named, keyboard-scrollable region (data-table.md).
+  // cols: "Header" or { text, num, actions, content: [nodes] }.
+  function table(caption, cols, rows, wrapClass) {
+    var head = el("tr", {}, cols.map(function (c) {
+      if (typeof c === "string") c = { text: c };
+      var cls = c.num ? "o-table__num" : c.actions ? "o-table__actions" : null;
+      return el("th", { scope: "col", class: cls }, c.content || [c.text]);
+    }));
+    var t = el("table", { class: "o-table" }, [
+      el("caption", { class: "o-visually-hidden" }, [caption]),
+      el("thead", {}, [head]),
+      el("tbody", {}, rows),
+    ]);
+    return el("div", { class: "o-table-wrap" + (wrapClass ? " " + wrapClass : ""), role: "region", "aria-label": caption, tabindex: "0" }, [t]);
+  }
+
+  function emptyRow(span, text) {
+    return el("tr", {}, [el("td", { class: "mx-empty", colspan: String(span) }, [text])]);
+  }
+
+  function pageHead(eyebrow, title, summary, aside) {
+    var h = el("h1", { class: "o-h2" }, [title]);
+    var left = el("div", {}, [
+      el("div", { class: "o-caption" }, [eyebrow]),
+      summary ? el("div", { class: "mx-summary" }, [h].concat(summary)) : h,
+    ]);
+    return el("div", { class: "mx-head" }, [left, aside]);
+  }
+
+  // segmented builds an o-segmented radio group (segmented-control.md).
+  function segmented(legend, items, current, onChange) {
+    var name = nextId("mx-seg");
+    var fs = el("fieldset", { class: "o-segmented" }, [el("legend", {}, [legend])]);
+    items.forEach(function (it) {
+      var input = el("input", { type: "radio", name: name, value: it[0] });
+      input.checked = it[0] === current;
+      input.addEventListener("change", function () { if (input.checked) onChange(it[0]); });
+      fs.appendChild(el("label", { class: "o-segmented__item" }, [input, el("span", {}, [it[1]])]));
+    });
+    return fs;
+  }
+
+  // swatch draws a series key with the same o-chart classes as the chart line.
+  function swatch(idx) {
+    var cls = "o-chart__series--" + ((idx % SERIES_COUNT) + 1) + " o-chart__line" + (idx >= SERIES_COUNT ? " mx-chart__line--alt" : "");
+    return svgFromString('<svg xmlns="http://www.w3.org/2000/svg" class="o-chart mx-swatch" width="16" height="4" viewBox="0 0 16 4" aria-hidden="true">' +
+      '<line x1="1" y1="2" x2="15" y2="2" stroke-linecap="round" class="' + cls + '"/></svg>');
+  }
+
+  /* ---------- confirm dialog (dialog.md) ---------- */
+  // One <dialog id="mx-confirm"> in index.html. omni-ui.js opens it from the
+  // trigger's data-o-dialog, focuses Cancel, closes it from data-o-close and
+  // returns focus; this file fills in the words and runs the action on confirm.
+  var pendingConfirm = null;
+
+  function confirmButton(label, ariaLabel, title, body, okLabel, run) {
+    var b = el("button", { type: "button", class: "o-btn o-btn--secondary", "data-o-dialog": "mx-confirm",
+      "aria-haspopup": "dialog", "aria-expanded": "false", "aria-label": ariaLabel }, [label]);
+    b.addEventListener("click", function (e) {
+      var dlg = document.getElementById("mx-confirm");
+      if (!dlg || !dlg.showModal || !window.omni) {
+        // No Omni UI behaviour loaded: fall back to the browser's confirm.
+        e.stopPropagation();
+        if (window.confirm(body)) run();
+        return;
+      }
+      dlg.returnValue = ""; // Escape keeps the last returnValue, so reset it for every open
+      document.getElementById("mx-confirm-title").textContent = title;
+      document.getElementById("mx-confirm-body").textContent = body;
+      document.getElementById("mx-confirm-ok").textContent = okLabel;
+      pendingConfirm = run;
+    });
+    return b;
+  }
+
+  function initConfirm() {
+    var dlg = document.getElementById("mx-confirm");
+    if (!dlg) return;
+    dlg.addEventListener("close", function () {
+      var run = pendingConfirm;
+      pendingConfirm = null;
+      if (dlg.returnValue === "confirm" && run) run();
+    });
   }
 
   /* ---------- api ---------- */
@@ -129,7 +233,8 @@
     var parts = (location.hash.replace(/^#\/?/, "") || "graph").split("/");
     var name = parts[0];
     document.querySelectorAll("#nav a").forEach(function (a) {
-      a.classList.toggle("active", a.getAttribute("data-route") === name);
+      if (a.getAttribute("data-route") === name) a.setAttribute("aria-current", "page");
+      else a.removeAttribute("aria-current");
     });
     var view = document.getElementById("view");
     clear(view);
@@ -156,67 +261,68 @@
 
   /* ---------- graph view ---------- */
   function renderGraph(view) {
-    view.appendChild(el("div", { class: "page-head" }, [
-      el("div", {}, [el("div", { class: "eyebrow" }, ["Explore"]), el("h1", {}, ["Query & graph"])]),
-      buildRangeControl(),
-    ]));
+    view.appendChild(pageHead("Explore", "Query & graph", null, buildRangeControl()));
 
-    var input = el("input", { type: "text", value: state.query, spellcheck: "false", autocomplete: "off", "aria-label": "PromQL query" });
+    var listId = nextId("mx-ac");
+    var input = el("input", {
+      type: "text", class: "o-input mx-query__input", value: state.query, spellcheck: "false", autocomplete: "off",
+      "aria-label": "PromQL query", role: "combobox", "aria-autocomplete": "list", "aria-expanded": "false", "aria-controls": listId,
+    });
 
-    var runBtn = el("button", { class: "run" }, [
-      icon('<svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="currentColor"><path d="M7 5v14l11-7z"/></svg>'),
+    var runBtn = el("button", { type: "button", class: "o-btn o-btn--primary" }, [
+      icon('<svg xmlns="http://www.w3.org/2000/svg" width="12" height="12" viewBox="0 0 24 24" fill="currentColor"><path d="M7 5v14l11-7z"/></svg>'),
       "Run",
     ]);
     runBtn.addEventListener("click", function () { state.query = input.value; runQuery(); });
 
-    var dropdown = el("div", { class: "ac-dropdown", role: "listbox" }, []);
-    dropdown.style.display = "none";
-    var queryWrap = el("div", { class: "query-wrap" }, [
-      el("div", { class: "query-input" }, [
-        icon('<svg xmlns="http://www.w3.org/2000/svg" width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg>'),
-        input,
-        el("span", { class: "kbd" }, ["⏎"]),
-      ]),
+    var dropdown = el("ul", { class: "mx-ac", role: "listbox", id: listId, "aria-label": "Suggestions" }, []);
+    dropdown.hidden = true;
+    var field = el("div", { class: "mx-query__field" }, [
+      icon('<svg xmlns="http://www.w3.org/2000/svg" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 12h4l3 8 4-16 3 8h4"/></svg>', "mx-query__icon"),
+      input,
+      el("kbd", { class: "o-kbd mx-query__kbd", "aria-hidden": "true" }, ["⏎"]),
       dropdown,
     ]);
 
-    view.appendChild(el("div", { class: "querybar" }, [queryWrap, runBtn]));
+    view.appendChild(el("div", { class: "mx-query" }, [field, runBtn]));
 
     renderAutocomplete(input, dropdown, function () { state.query = input.value; runQuery(); });
     loadAutocompleteData();
 
-    view.appendChild(el("div", { class: "panel" }, [
-      el("div", { class: "panel-head" }, [
-        el("div", { class: "tabs" }, [el("button", { class: "active" }, ["Graph"]), el("button", {}, ["Table"])]),
-        el("div", { class: "meta", id: "chart-meta" }, []),
-      ]),
-      el("div", { class: "chart-area", id: "chart-area" }, []),
-      el("div", { class: "legend", id: "legend" }, []),
+    var viewSwitch = segmented("Show the range as", [["graph", "Graph"], ["table", "Table"]], state.view, function (v) {
+      state.view = v;
+      renderChartInto(lastResult);
+    });
+    view.appendChild(el("section", { class: "mx-panel", "aria-label": "Range query" }, [
+      el("div", { class: "mx-panel__head" }, [viewSwitch, el("div", { class: "mx-meta", id: "chart-meta" }, [])]),
+      el("div", { id: "chart-area" }, []),
+      el("div", { class: "mx-legend", id: "legend" }, []),
     ]));
 
-    view.appendChild(el("div", { class: "panel" }, [
-      el("div", { class: "panel-head" }, [
-        el("div", { class: "panel-title" }, ["Instant vector"]),
-        el("span", { class: "mono", id: "instant-ts" }, []),
+    view.appendChild(el("section", { class: "mx-panel", "aria-labelledby": "instant-title" }, [
+      el("div", { class: "mx-panel__head" }, [
+        el("h2", { class: "mx-panel__title", id: "instant-title" }, ["Instant vector"]),
+        el("span", { class: "mx-meta", id: "instant-ts" }, []),
       ]),
-      el("div", { class: "col-head" }, [
-        el("span", { style: "flex:1" }, ["Series"]),
-        el("span", { style: "width:140px;text-align:right" }, ["Value"]),
-      ]),
-      el("div", { class: "table", id: "instant-table" }, []),
+      el("div", { id: "instant-table" }, []),
     ]));
 
     runQuery();
   }
 
   function buildRangeControl() {
-    var sel = el("select", {}, RANGES.map(function (r) {
+    var sel = el("select", { class: "o-input mx-range", "aria-label": "Time range" }, RANGES.map(function (r) {
       var o = el("option", { value: String(r.seconds) }, [r.label]);
       if (r.seconds === state.rangeSeconds) o.setAttribute("selected", "selected");
       return o;
     }));
     sel.addEventListener("change", function () { state.rangeSeconds = parseInt(sel.value, 10); runQuery(); });
-    return el("div", { class: "controls" }, [el("label", { class: "select" }, [sel])]);
+    return el("div", { class: "mx-controls" }, [sel]);
+  }
+
+  function rangeLabel(seconds) {
+    for (var i = 0; i < RANGES.length; i++) if (RANGES[i].seconds === seconds) return RANGES[i].label.toLowerCase();
+    return seconds + " s";
   }
 
   function runQuery() {
@@ -226,7 +332,7 @@
     var step = Math.max(1, Math.floor(state.rangeSeconds / 120));
     var q = encodeURIComponent(state.query);
     var meta = document.getElementById("chart-meta");
-    if (meta) { clear(meta); meta.appendChild(el("span", { class: "mono" }, ["evaluating…"])); }
+    if (meta) { clear(meta); meta.appendChild(el("span", {}, ["evaluating…"])); }
 
     var t0 = performance.now();
     Promise.all([
@@ -234,7 +340,9 @@
       api("/api/v1/query?query=" + q + "&time=" + end),
     ]).then(function (res) {
       var elapsed = Math.round(performance.now() - t0);
-      lastResult = { matrix: res[0].result || [], start: start, end: end };
+      lastResult = { matrix: res[0].result || [], start: start, end: end, rangeSeconds: state.rangeSeconds };
+      colourIndex = {};
+      lastResult.matrix.forEach(function (s, i) { colourIndex[labelText(s.metric)] = i; });
       renderChartInto(lastResult);
       renderMeta(lastResult.matrix, elapsed);
       renderInstant(res[1].result || [], end);
@@ -242,13 +350,15 @@
   }
 
   function showError(err) {
+    lastResult = null;
     var area = document.getElementById("chart-area");
-    if (area) { clear(area); area.appendChild(el("div", { class: "error-banner" }, [String(err.message || err)])); }
-    ["legend", "chart-meta", "instant-table"].forEach(function (id) { var n = document.getElementById(id); if (n) clear(n); });
+    if (area) { clear(area); area.appendChild(el("div", { class: "mx-chart" }, [notice(errText(err))])); }
+    ["legend", "chart-meta", "instant-table", "instant-ts"].forEach(function (id) { var n = document.getElementById(id); if (n) clear(n); });
   }
 
   /* ---------- empty query state ---------- */
   function renderEmptyQuery() {
+    lastResult = null;
     ["legend", "chart-meta", "instant-table", "instant-ts"].forEach(function (id) {
       var n = document.getElementById(id); if (n) clear(n);
     });
@@ -256,18 +366,18 @@
     if (!area) return;
     clear(area);
     var chips = ["up", DEFAULT_QUERY, "omni_head_series"].map(function (q) {
-      var chip = el("button", { class: "example-chip", type: "button" }, [q]);
+      var chip = el("button", { class: "o-btn o-btn--secondary mx-chip", type: "button" }, [q]);
       chip.addEventListener("click", function () {
-        var inp = document.querySelector(".query-input input");
+        var inp = document.querySelector(".mx-query__input");
         if (inp) inp.value = q;
         state.query = q;
         runQuery();
       });
       return chip;
     });
-    area.appendChild(el("div", { class: "empty" }, [
+    area.appendChild(el("div", { class: "mx-empty" }, [
       el("div", {}, ["Enter a PromQL query to graph it — or pick an example:"]),
-      el("div", { class: "examples" }, chips),
+      el("div", { class: "mx-examples" }, chips),
     ]));
   }
 
@@ -351,19 +461,27 @@
 
   function renderAutocomplete(input, dropdown, onRun) {
     var items = [], active = -1, prefixLower = "";
+    var optPrefix = dropdown.id + "-opt-";
 
-    function close() { items = []; active = -1; clear(dropdown); dropdown.style.display = "none"; }
+    function close() {
+      items = []; active = -1; clear(dropdown); dropdown.hidden = true;
+      input.setAttribute("aria-expanded", "false");
+      input.removeAttribute("aria-activedescendant");
+    }
 
     function paintActive() {
       var rows = dropdown.childNodes;
-      for (var i = 0; i < rows.length; i++) rows[i].className = "ac-item" + (i === active ? " active" : "");
-      if (active >= 0 && rows[active] && rows[active].scrollIntoView) rows[active].scrollIntoView({ block: "nearest" });
+      for (var i = 0; i < rows.length; i++) rows[i].setAttribute("aria-selected", i === active ? "true" : "false");
+      if (active >= 0 && rows[active]) {
+        input.setAttribute("aria-activedescendant", rows[active].id);
+        if (rows[active].scrollIntoView) rows[active].scrollIntoView({ block: "nearest" });
+      }
     }
 
     // nameNode bolds the matched prefix using text nodes only (never innerHTML),
     // so metric/label names from the API can never inject markup.
     function nameNode(text) {
-      var name = el("span", { class: "ac-name" }, []);
+      var name = el("span", { class: "mx-ac__name" }, []);
       if (prefixLower && text.toLowerCase().indexOf(prefixLower) === 0) {
         name.appendChild(el("b", {}, [text.slice(0, prefixLower.length)]));
         name.appendChild(document.createTextNode(text.slice(prefixLower.length)));
@@ -378,16 +496,18 @@
       items = matches;
       active = matches.length ? 0 : -1;
       matches.forEach(function (s, i) {
-        var row = el("div", { class: "ac-item" + (i === 0 ? " active" : ""), role: "option" }, [
+        var row = el("li", { class: "mx-ac__item", role: "option", id: optPrefix + i, "aria-selected": i === 0 ? "true" : "false" }, [
           nameNode(s.text),
-          el("span", { class: "ac-kind" }, [s.kind]),
+          el("span", { class: "mx-ac__kind" }, [s.kind]),
         ]);
         // mousedown (not click) so it fires before the input's blur closes us.
         row.addEventListener("mousedown", function (e) { e.preventDefault(); accept(s); });
         row.addEventListener("mouseenter", function () { active = i; paintActive(); });
         dropdown.appendChild(row);
       });
-      dropdown.style.display = "block";
+      dropdown.hidden = false;
+      input.setAttribute("aria-expanded", "true");
+      paintActive();
     }
 
     function update() {
@@ -445,11 +565,11 @@
     if (!meta) return;
     var pts = matrix.reduce(function (a, s) { return a + (s.values ? s.values.length : 0); }, 0);
     clear(meta);
-    meta.appendChild(el("span", { class: "mono" }, [matrix.length + " series"]));
-    meta.appendChild(el("span", { class: "sep" }, []));
-    meta.appendChild(el("span", { class: "mono" }, [pts + " pts"]));
-    meta.appendChild(el("span", { class: "sep" }, []));
-    meta.appendChild(el("span", { class: "mono ok" }, [elapsed + " ms"]));
+    meta.appendChild(el("span", {}, [matrix.length + " series"]));
+    meta.appendChild(el("span", { class: "mx-meta__sep", "aria-hidden": "true" }, ["·"]));
+    meta.appendChild(el("span", {}, [pts + " pts"]));
+    meta.appendChild(el("span", { class: "mx-meta__sep", "aria-hidden": "true" }, ["·"]));
+    meta.appendChild(el("span", {}, [elapsed + " ms"]));
   }
 
   function renderInstant(vector, endSec) {
@@ -458,38 +578,66 @@
     if (ts) ts.textContent = "@ " + new Date(endSec * 1000).toISOString().replace("T", " ").slice(0, 19);
     if (!tbl) return;
     clear(tbl);
-    if (!vector.length) { tbl.appendChild(el("div", { class: "empty" }, ["No data for this query."])); return; }
-    vector.forEach(function (s, i) {
-      var color = cssVar(SERIES_VARS[i % SERIES_VARS.length]);
-      tbl.appendChild(el("div", { class: "row" }, [
-        el("div", { class: "series" }, [el("span", { class: "sdot", style: "background:" + color }, []), el("span", {}, [labelText(s.metric)])]),
-        el("span", { class: "value" }, [fmt(s.value[1])]),
-      ]));
+    var rows = vector.map(function (s) {
+      var key = labelText(s.metric);
+      var idx = Object.prototype.hasOwnProperty.call(colourIndex, key) ? colourIndex[key] : -1;
+      return el("tr", {}, [
+        el("td", {}, [el("span", { class: "mx-series" }, [idx >= 0 ? swatch(idx) : null, el("span", {}, [key])])]),
+        el("td", { class: "o-table__num" }, [fmt(s.value[1])]),
+      ]);
     });
+    if (!rows.length) rows = [emptyRow(2, "No data for this query.")];
+    tbl.appendChild(table("Instant vector", ["Series", { text: "Value", num: true }], rows));
   }
 
-  /* ---------- hand-rolled SVG chart ---------- */
+  /* ---------- hand-rolled SVG chart (chart-theme.md) ---------- */
   function renderChartInto(data) {
     var area = document.getElementById("chart-area");
     var legend = document.getElementById("legend");
-    if (!area) return;
+    if (!area || !data) return;
     clear(area);
     if (legend) clear(legend);
 
     var matrix = data.matrix;
     if (!matrix.length) {
-      area.appendChild(el("div", { class: "empty" }, ["No data — try rate(omni_http_requests_total[1m])"]));
+      area.appendChild(el("div", { class: "mx-empty" }, ["No data in this period — try rate(omni_http_requests_total[1m])"]));
       return;
     }
 
-    var W = 1358, H = 340, padL = 56, padR = 16, padT = 16, padB = 28;
+    if (state.view === "table") {
+      area.appendChild(el("div", { class: "mx-chart" }, [rangeTable(data)]));
+      return;
+    }
+    area.appendChild(chartFigure(data, area));
+
+    if (legend) {
+      matrix.forEach(function (s, idx) {
+        var vals = s.values || [];
+        legend.appendChild(el("div", { class: "mx-legend__item" }, [
+          swatch(idx),
+          el("span", { class: "mx-legend__name" }, [shortLabels(s.metric)]),
+          el("span", { class: "mx-legend__val" }, [vals.length ? fmt(vals[vals.length - 1][1]) : "–"]),
+        ]));
+      });
+    }
+  }
+
+  function chartFigure(data, area) {
+    var matrix = data.matrix;
+    // Drawn at the plot's real pixel size, so axis text stays legible at any width.
+    var W = Math.max(280, (area.clientWidth || 1024) - 24), H = W < 600 ? 220 : 320;
+    var padL = 56, padR = 12, padT = 12, padB = 26;
     var x0 = padL, x1 = W - padR, y0 = padT, y1 = H - padB;
     var tMin = data.start, tMax = data.end;
-    var vMax = 0, vMin = 0;
+    var vMax = 0, vMin = 0, peak = null;
     matrix.forEach(function (s) {
       (s.values || []).forEach(function (p) {
         var v = parseFloat(p[1]);
-        if (isFinite(v)) { if (v > vMax) vMax = v; if (v < vMin) vMin = v; }
+        if (isFinite(v)) {
+          if (v > vMax) vMax = v;
+          if (v < vMin) vMin = v;
+          if (!peak || v > peak.v) peak = { v: v, t: p[0] };
+        }
       });
     });
     if (vMax === vMin) vMax = vMin + 1;
@@ -498,53 +646,92 @@
     function sx(t) { return x0 + (t - tMin) / (tMax - tMin) * (x1 - x0); }
     function sy(v) { return y1 - (v - vMin) / (vMax - vMin) * (y1 - y0); }
 
-    var grid = cssVar("--grid"), axis = cssVar("--axis"), baseline = cssVar("--border");
-    var p = ['<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ' + W + ' ' + H + '" preserveAspectRatio="none">'];
+    var capId = nextId("mx-chart-cap");
+    var p = ['<svg xmlns="http://www.w3.org/2000/svg" width="' + W + '" height="' + H + '" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-labelledby="' + capId + '">'];
 
     var yTicks = 4;
     for (var i = 0; i <= yTicks; i++) {
       var v = vMin + (vMax - vMin) * (i / yTicks), y = sy(v);
-      p.push('<line x1="' + x0 + '" y1="' + y.toFixed(1) + '" x2="' + x1 + '" y2="' + y.toFixed(1) + '" stroke="' + (i === 0 ? baseline : grid) + '" stroke-width="1"/>');
-      p.push('<text x="' + (x0 - 10) + '" y="' + (y + 4).toFixed(1) + '" text-anchor="end" font-family="IBM Plex Mono" font-size="11" fill="' + axis + '">' + esc(fmt(v)) + '</text>');
+      p.push('<line class="o-chart__grid' + (i === 0 ? ' mx-chart__baseline' : '') + '" x1="' + x0 + '" y1="' + y.toFixed(1) + '" x2="' + x1 + '" y2="' + y.toFixed(1) + '" stroke-width="1"/>');
+      p.push('<text class="o-chart__axis" x="' + (x0 - 10) + '" y="' + (y + 4).toFixed(1) + '" text-anchor="end">' + esc(fmt(v)) + '</text>');
     }
-    var xTicks = 6;
+    var xTicks = W < 600 ? 3 : 6;
     for (var j = 0; j <= xTicks; j++) {
       var t = tMin + (tMax - tMin) * (j / xTicks), x = sx(t);
       var anchor = j === 0 ? "start" : j === xTicks ? "end" : "middle";
-      p.push('<text x="' + x.toFixed(1) + '" y="' + (H - 8) + '" text-anchor="' + anchor + '" font-family="IBM Plex Mono" font-size="11" fill="' + axis + '">' + esc(hhmm(t)) + '</text>');
+      p.push('<text class="o-chart__axis" x="' + x.toFixed(1) + '" y="' + (H - 8) + '" text-anchor="' + anchor + '">' + esc(hhmm(t)) + '</text>');
     }
     matrix.forEach(function (s, idx) {
-      var color = cssVar(SERIES_VARS[idx % SERIES_VARS.length]);
+      var cls = "o-chart__series--" + ((idx % SERIES_COUNT) + 1);
       var coords = (s.values || []).map(function (pt) { return sx(pt[0]).toFixed(1) + "," + sy(parseFloat(pt[1])).toFixed(1); });
       var line = coords.join(" ");
-      if (idx === 0 && coords.length) {
+      if (idx === 0 && coords.length > 1) {
         var areaPoly = line + " " + sx(s.values[s.values.length - 1][0]).toFixed(1) + "," + y1 + " " + sx(s.values[0][0]).toFixed(1) + "," + y1;
-        p.push('<polygon points="' + areaPoly + '" fill="' + color + '" fill-opacity="0.08"/>');
+        p.push('<polygon class="' + cls + ' mx-chart__area" points="' + areaPoly + '"/>');
       }
-      p.push('<polyline points="' + line + '" fill="none" stroke="' + color + '" stroke-width="' + (idx === 0 ? 2.5 : 2) + '" stroke-linejoin="round" stroke-linecap="round"/>');
+      if (coords.length === 1) {
+        // A single sample draws no line; mark it so the series is not invisible.
+        var xy = coords[0].split(",");
+        p.push('<circle class="' + cls + '" cx="' + xy[0] + '" cy="' + xy[1] + '" r="2.5"/>');
+      } else if (coords.length) {
+        p.push('<polyline class="' + cls + ' o-chart__line' + (idx >= SERIES_COUNT ? ' mx-chart__line--alt' : '') + '" points="' + line + '" stroke-linecap="round"/>');
+      }
     });
     p.push("</svg>");
-    area.appendChild(svgFromString(p.join("")));
 
-    if (legend) {
-      matrix.forEach(function (s, idx) {
-        var color = cssVar(SERIES_VARS[idx % SERIES_VARS.length]);
-        var vals = s.values || [];
-        legend.appendChild(el("div", { class: "item" }, [
-          el("span", { class: "swatch", style: "background:" + color }, []),
-          el("span", { class: "name" }, [shortLabels(s.metric)]),
-          el("span", { class: "val", style: "color:" + color }, [vals.length ? fmt(vals[vals.length - 1][1]) : "–"]),
-        ]));
-      });
-    }
+    var summary = matrix.length + (matrix.length === 1 ? " series" : " series") + " over the " + rangeLabel(data.rangeSeconds) + "." +
+      (peak ? " Peak " + fmt(peak.v) + " at " + hhmm(peak.t) + "." : "");
+    return el("figure", { class: "o-chart mx-chart" }, [
+      el("figcaption", { class: "o-visually-hidden", id: capId }, [summary]),
+      el("div", { class: "mx-chart__plot" }, [svgFromString(p.join(""))]),
+    ]);
+  }
+
+  // rangeTable shows the range result as a table: one row per step (newest
+  // first), one column per series — the exact values behind the chart.
+  function rangeTable(data) {
+    var matrix = data.matrix;
+    var seen = {};
+    var byStep = matrix.map(function (s) {
+      var m = {};
+      (s.values || []).forEach(function (pt) { m[pt[0]] = pt[1]; seen[pt[0]] = true; });
+      return m;
+    });
+    var steps = Object.keys(seen).map(Number).sort(function (a, b) { return b - a; });
+    var cols = [{ text: "Time" }].concat(matrix.map(function (s, i) {
+      return { num: true, content: [el("span", { class: "mx-series" }, [swatch(i), el("span", {}, [shortLabels(s.metric)])])] };
+    }));
+    var rows = steps.map(function (t) {
+      return el("tr", {}, [el("td", { class: "o-table__secondary" }, [el("time", { datetime: new Date(t * 1000).toISOString() }, [hhmmss(t)])])].concat(
+        byStep.map(function (m) { return el("td", { class: "o-table__num" }, [Object.prototype.hasOwnProperty.call(m, t) ? fmt(m[t]) : "–"]); })
+      ));
+    });
+    return table("Range data, " + matrix.length + " series, newest first", cols, rows, "mx-chart__table");
   }
 
   function esc(s) { return String(s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;"); }
 
+  function pad2(n) { return (n < 10 ? "0" : "") + n; }
+
   function hhmm(epochSec) {
     var d = new Date(epochSec * 1000);
-    function pad(n) { return (n < 10 ? "0" : "") + n; }
-    return pad(d.getHours()) + ":" + pad(d.getMinutes());
+    return pad2(d.getHours()) + ":" + pad2(d.getMinutes());
+  }
+
+  function hhmmss(epochSec) {
+    var d = new Date(epochSec * 1000);
+    return hhmm(epochSec) + ":" + pad2(d.getSeconds());
+  }
+
+  // Redraw the chart at the new width when the window is resized.
+  var resizeTimer = null, lastWidth = window.innerWidth;
+  function onResize() {
+    if (window.innerWidth === lastWidth) return;
+    lastWidth = window.innerWidth;
+    clearTimeout(resizeTimer);
+    resizeTimer = setTimeout(function () {
+      if (state.view === "graph" && lastResult && document.getElementById("chart-area")) renderChartInto(lastResult);
+    }, 150);
   }
 
   /* ---------- targets view ---------- */
@@ -552,46 +739,28 @@
     api("/api/v1/targets").then(function (targets) {
       targets = targets || [];
       var up = targets.filter(function (t) { return t.up; }).length;
-      view.appendChild(el("div", { class: "page-head" }, [
-        el("div", {}, [
-          el("div", { class: "eyebrow" }, ["Scrape"]),
-          el("div", { class: "summary" }, [
-            el("h1", {}, ["Targets"]),
-            el("span", { class: "mono up" }, [up + " up"]),
-            el("span", { class: "mono down" }, [(targets.length - up) + " down"]),
-          ]),
-        ]),
+      var down = targets.length - up;
+      view.appendChild(pageHead("Scrape", "Targets", [
+        tag(up ? "ok" : "neutral", up + " up"),
+        tag(down ? "critical" : "neutral", down + " down"),
       ]));
-      var panel = el("div", { class: "panel" }, [
-        el("div", { class: "col-head" }, [
-          el("span", { class: "tcol-ep" }, ["Endpoint"]),
-          el("span", { class: "tcol-state" }, ["State"]),
-          el("span", { class: "tcol-labels" }, ["Labels"]),
-          el("span", { class: "tcol-scrape" }, ["Last scrape"]),
-          el("span", { class: "tcol-dur" }, ["Duration"]),
-          el("span", { class: "tcol-err", style: "color:var(--text-dim)" }, ["Error"]),
-        ]),
-      ]);
-      if (!targets.length) panel.appendChild(el("div", { class: "empty" }, ["No scrape targets configured."]));
-      targets.forEach(function (t) {
-        panel.appendChild(el("div", { class: "row" }, [
-          el("span", { class: "tcol-ep" }, [stripScheme(t.scrapeUrl)]),
-          el("span", { class: "tcol-state" }, [statePill(t.up)]),
-          el("span", { class: "tcol-labels" }, ['job="' + t.job + '" instance="' + t.instance + '"']),
-          el("span", { class: "tcol-scrape" }, [t.lastScrape && new Date(t.lastScrape).getTime() ? ago(t.lastScrape) : "–"]),
-          el("span", { class: "tcol-dur" }, [t.up ? (t.lastScrapeDuration * 1000).toFixed(1) + " ms" : "–"]),
-          el("span", { class: "tcol-err" }, [t.lastError || ""]),
-        ]));
+      var rows = targets.map(function (t) {
+        return el("tr", {}, [
+          el("td", {}, [stripScheme(t.scrapeUrl)]),
+          el("td", {}, [statePill(t.up)]),
+          el("td", { class: "o-table__secondary" }, ['job="' + t.job + '" instance="' + t.instance + '"']),
+          el("td", { class: "o-table__secondary" }, [t.lastScrape && new Date(t.lastScrape).getTime() ? ago(t.lastScrape) : "–"]),
+          el("td", { class: "o-table__num" }, [t.up ? (t.lastScrapeDuration * 1000).toFixed(1) + " ms" : "–"]),
+          el("td", { class: "mx-wrap" }, [t.lastError || ""]),
+        ]);
       });
-      view.appendChild(panel);
-    }).catch(function (err) { view.appendChild(el("div", { class: "error-banner" }, [String(err.message || err)])); });
+      if (!rows.length) rows = [emptyRow(6, "No scrape targets configured.")];
+      view.appendChild(table("Scrape targets", ["Endpoint", "State", "Labels", "Last scrape", { text: "Duration", num: true }, "Error"], rows));
+    }).catch(function (err) { view.appendChild(notice(errText(err))); });
   }
 
-  function statePill(up) {
-    var pill = el("span", { class: "pill " + (up ? "up" : "down") }, [el("span", { class: "dot " + (up ? "ok" : "err") }, [])]);
-    pill.appendChild(document.createTextNode(up ? "UP" : "DOWN"));
-    return pill;
-  }
+  // Target state: up is ● ok, down is ■ critical (the scrape failed).
+  function statePill(up) { return up ? tag("ok", "Up") : tag("critical", "Down"); }
 
   function stripScheme(u) { return (u || "").replace(/^https?:\/\//, ""); }
 
@@ -607,86 +776,79 @@
     api("/api/v1/push/sources").then(function (sources) {
       sources = sources || [];
       var ok = sources.filter(function (s) { return !s.lastError; }).length;
-      view.appendChild(el("div", { class: "page-head" }, [
-        el("div", {}, [
-          el("div", { class: "eyebrow" }, ["Push"]),
-          el("div", { class: "summary" }, [
-            el("h1", {}, ["Pushers"]),
-            el("span", { class: "mono up" }, [ok + " ok"]),
-            el("span", { class: "mono down" }, [(sources.length - ok) + " err"]),
-          ]),
-        ]),
+      var bad = sources.length - ok;
+      view.appendChild(pageHead("Push", "Pushers", [
+        tag(ok ? "ok" : "neutral", ok + " ok"),
+        tag(bad ? "critical" : "neutral", bad + " err"),
       ]));
-      var panel = el("div", { class: "panel" }, [
-        el("div", { class: "col-head" }, [
-          el("span", { style: "flex:1.4" }, ["Source"]),
-          el("span", { style: "width:90px" }, ["State"]),
-          el("span", { style: "width:120px" }, ["Last push"]),
-          el("span", { style: "width:90px;text-align:right" }, ["Pushes"]),
-          el("span", { style: "width:110px;text-align:right;padding-right:24px" }, ["Samples"]),
-          el("span", { style: "flex:1", "data-dim": "1" }, ["Error"]),
-        ]),
-      ]);
-      if (!sources.length) panel.appendChild(el("div", { class: "empty" }, ["No pushers have reported yet."]));
-      sources.forEach(function (s) {
-        var fresh = !s.lastError;
-        panel.appendChild(el("div", { class: "row" }, [
-          el("span", { style: "flex:1.4" }, ['job="' + s.job + '" instance="' + s.instance + '"']),
-          el("span", { style: "width:90px" }, [okPill(fresh)]),
-          el("span", { style: "width:120px" }, [s.lastPush && new Date(s.lastPush).getTime() ? ago(s.lastPush) : "–"]),
-          el("span", { class: "mono", style: "width:90px;text-align:right;display:inline-block" }, [String(s.pushesTotal || 0)]),
-          el("span", { class: "mono", style: "width:110px;text-align:right;padding-right:24px;display:inline-block" }, [String(s.samplesTotal || 0)]),
-          el("span", { style: "flex:1" }, [s.lastError || ""]),
-        ]));
+      var rows = sources.map(function (s) {
+        return el("tr", {}, [
+          el("td", {}, ['job="' + s.job + '" instance="' + s.instance + '"']),
+          el("td", {}, [okPill(!s.lastError)]),
+          el("td", { class: "o-table__secondary" }, [s.lastPush && new Date(s.lastPush).getTime() ? ago(s.lastPush) : "–"]),
+          el("td", { class: "o-table__num" }, [String(s.pushesTotal || 0)]),
+          el("td", { class: "o-table__num" }, [String(s.samplesTotal || 0)]),
+          el("td", { class: "mx-wrap" }, [s.lastError || ""]),
+        ]);
       });
-      view.appendChild(panel);
-    }).catch(function (err) { view.appendChild(el("div", { class: "error-banner" }, [String(err.message || err)])); });
+      if (!rows.length) rows = [emptyRow(6, "No pushers have reported yet.")];
+      view.appendChild(table("Push sources", ["Source", "State", "Last push", { text: "Pushes", num: true }, { text: "Samples", num: true }, "Error"], rows));
+    }).catch(function (err) { view.appendChild(notice(errText(err))); });
   }
 
-  function okPill(ok) {
-    var pill = el("span", { class: "pill " + (ok ? "up" : "down") }, [el("span", { class: "dot " + (ok ? "ok" : "err") }, [])]);
-    pill.appendChild(document.createTextNode(ok ? "OK" : "ERR"));
-    return pill;
-  }
+  // Push source state: ● ok, or ■ critical when its last push failed.
+  function okPill(ok) { return ok ? tag("ok", "OK") : tag("critical", "Error"); }
 
   /* ---------- status view ---------- */
   function renderStatus(view) {
-    view.appendChild(el("div", { class: "page-head" }, [
-      el("div", {}, [el("div", { class: "eyebrow" }, ["Runtime"]), el("h1", {}, ["Status"])]),
-    ]));
-    var cards = el("div", { class: "cards" }, []);
-    view.appendChild(cards);
-    function card(k, v) { cards.appendChild(el("div", { class: "card" }, [el("div", { class: "k" }, [k]), el("div", { class: "v" }, [v])])); }
+    view.appendChild(pageHead("Runtime", "Status"));
+    var stats = el("dl", { class: "o-stats" }, []);
+    view.appendChild(stats);
+    // The tiles keep a fixed order and fill in as their queries return (stat-tile.md).
+    function tile(label) {
+      var value = el("dd", { class: "o-stat__value" }, ["…"]);
+      stats.appendChild(el("div", { class: "o-stat" }, [el("dt", { class: "o-stat__label" }, [label]), value]));
+      return function (text) { value.textContent = text; };
+    }
+    var version = tile("Version"), head = tile("Head series"), queries = tile("Queries served"), uptime = tile("Uptime");
 
     api("/api/v1/query?query=omni_build_info").then(function (d) {
-      card("Version", d.result && d.result[0] ? (d.result[0].metric.version || "?") : "?");
-    }).catch(function () { card("Version", "?"); });
+      version(d.result && d.result[0] ? (d.result[0].metric.version || "?") : "?");
+    }).catch(function () { version("?"); });
     api("/api/v1/query?query=omni_head_series").then(function (d) {
-      card("Head series", d.result && d.result[0] ? fmt(d.result[0].value[1]) : "0");
-    }).catch(function () {});
+      head(d.result && d.result[0] ? fmt(d.result[0].value[1]) : "0");
+    }).catch(function () { head("–"); });
     api("/api/v1/query?query=omni_queries_total").then(function (d) {
-      card("Queries served", d.result && d.result[0] ? fmt(d.result[0].value[1]) : "0");
-    }).catch(function () {});
+      queries(d.result && d.result[0] ? fmt(d.result[0].value[1]) : "0");
+    }).catch(function () { queries("–"); });
     api("/api/v1/query?query=omni_start_time_seconds").then(function (d) {
       if (d.result && d.result[0]) {
         var up = Math.max(0, Math.round(Date.now() / 1000 - parseFloat(d.result[0].value[1])));
-        card("Uptime", up < 3600 ? Math.floor(up / 60) + "m" : (up / 3600).toFixed(1) + "h");
-      }
-    }).catch(function () {});
+        uptime(up < 3600 ? Math.floor(up / 60) + "m" : (up / 3600).toFixed(1) + "h");
+      } else uptime("–");
+    }).catch(function () { uptime("–"); });
   }
 
   /* ---------- alerting ---------- */
   var SEVERITIES = ["critical", "warning", "info"];
 
+  function cap(s) { return s.charAt(0).toUpperCase() + s.slice(1); }
+
+  // Severity: critical ■, warning ▲, info ◆; any other word (e.g. "page") is ○ neutral.
   function severityChip(sev) {
     var s = (sev || "").toLowerCase();
-    var known = SEVERITIES.indexOf(s) >= 0 ? s : "other";
-    return el("span", { class: "sev sev-" + known }, [sev || "—"]);
+    if (SEVERITIES.indexOf(s) >= 0) return tag(s, cap(s));
+    return tag("neutral", sev || "—");
   }
 
-  function stateChip(state) {
-    var s = (state || "ok").toLowerCase();
-    return el("span", { class: "astate astate-" + s }, [s]);
+  // Alert state (On-Call precedent: red stays with critical severity):
+  // firing ▲ warning, pending ◆ info, ok and resolved ● ok, anything else ○ neutral.
+  var STATE_STATUS = { firing: "warning", pending: "info", ok: "ok", resolved: "ok" };
+
+  function stateChip(st) {
+    var s = (st || "ok").toLowerCase();
+    var word = s === "ok" ? "OK" : cap(s);
+    return tag(STATE_STATUS[s] || "neutral", word);
   }
 
   function durationSince(iso) {
@@ -705,6 +867,11 @@
     return new Date(t).toISOString().replace("T", " ").slice(0, 19);
   }
 
+  function timeNode(iso) {
+    var t = new Date(iso).getTime();
+    return t ? el("time", { datetime: new Date(t).toISOString() }, [tsText(iso)]) : "—";
+  }
+
   function alertsHead(view, sub) {
     var tabs = [
       { key: "rules", label: "Rules", hash: "#/alerts" },
@@ -712,24 +879,18 @@
       { key: "history", label: "History", hash: "#/alerts/history" },
       { key: "datasources", label: "Datasources", hash: "#/alerts/datasources" },
     ];
-    var nav = el("div", { class: "tabs alerts-tabs" }, tabs.map(function (t) {
-      var a = el("a", { href: t.hash, class: t.key === sub ? "active" : "" }, [t.label]);
+    var nav = el("nav", { class: "mx-tabs", "aria-label": "Alerting" }, tabs.map(function (t) {
+      var a = el("a", { href: t.hash }, [t.label]);
+      if (t.key === sub) a.setAttribute("aria-current", "page");
       return a;
     }));
-    var actions = el("div", {}, []);
-    if (sub === "rules") {
-      var newBtn = el("a", { class: "run", href: "#/alerts/new" }, ["+ New rule"]);
-      actions.appendChild(newBtn);
-    }
-    view.appendChild(el("div", { class: "page-head" }, [
-      el("div", {}, [el("div", { class: "eyebrow" }, ["Alerting"]), el("h1", {}, ["Alerts"])]),
-      actions,
-    ]));
+    var action = sub === "rules" ? el("a", { class: "o-btn o-btn--primary", href: "#/alerts/new" }, ["New rule"]) : null;
+    view.appendChild(pageHead("Alerting", "Alerts", null, action));
     view.appendChild(nav);
   }
 
   function alertsError(view, err) {
-    view.appendChild(el("div", { class: "error-banner" }, [String(err.message || err)]));
+    view.appendChild(notice(errText(err)));
   }
 
   function renderAlerts(view, parts) {
@@ -737,7 +898,7 @@
     if (sub === "new") return renderRuleEditor(view, null);
     if (sub === "edit") return renderRuleEditor(view, parts[2]);
     alertsHead(view, sub === "edit" ? "rules" : sub);
-    var content = el("div", {}, []);
+    var content = el("div", { class: "mx-view" }, []);
     view.appendChild(content);
     if (sub === "active") renderActiveAlerts(content);
     else if (sub === "history") renderAlertHistory(content);
@@ -763,58 +924,49 @@
   function renderRulesList(view) {
     Promise.all([api("/api/v1/alerts"), api("/api/v1/alerts/active")]).then(function (res) {
       var rules = res[0] || [], idx = ruleStateIndex(res[1] || []);
-      var panel = el("div", { class: "panel" }, [
-        el("div", { class: "col-head" }, [
-          el("span", { style: "flex:1.4" }, ["Rule"]),
-          el("span", { style: "width:90px" }, ["Severity"]),
-          el("span", { style: "width:80px" }, ["State"]),
-          el("span", { style: "width:90px;text-align:right" }, ["Value"]),
-          el("span", { style: "width:70px;text-align:right" }, ["Every"]),
-          el("span", { style: "width:200px;text-align:right;padding-right:8px" }, ["Actions"]),
-        ]),
-      ]);
-      if (!rules.length) panel.appendChild(el("div", { class: "empty" }, ["No alert rules yet — create one."]));
-      rules.forEach(function (r) {
+      var rows = rules.map(function (r) {
         var st = idx[r.id] || { state: "ok", value: null };
-        var nameCell = el("span", { style: "flex:1.4" }, [
-          el("div", {}, [el("a", { href: "#/alerts/edit/" + r.id, class: "rule-name" }, [r.name])]),
-          el("div", { class: "mono rule-q" }, [r.promql]),
-        ]);
-        panel.appendChild(el("div", { class: "row" + (r.enabled ? "" : " row-disabled") }, [
+        var nameCell = el("td", {}, [el("div", { class: "mx-rule" }, [
+          el("span", { class: "mx-rule__name" }, [
+            el("a", { href: "#/alerts/edit/" + r.id }, [r.name]),
+            r.enabled ? null : tag("neutral", "Disabled"),
+          ]),
+          el("span", { class: "mx-rule__q" }, [r.promql]),
+        ])]);
+        return el("tr", { class: r.enabled ? null : "mx-row--disabled" }, [
           nameCell,
-          el("span", { style: "width:90px" }, [severityChip(r.severity)]),
-          el("span", { style: "width:80px" }, [stateChip(st.state)]),
-          el("span", { class: "mono", style: "width:90px;text-align:right;display:inline-block" }, [st.value == null ? "—" : fmt(st.value)]),
-          el("span", { class: "mono", style: "width:70px;text-align:right;display:inline-block" }, [r.evaluation_interval_seconds + "s"]),
-          ruleActions(r),
-        ]));
+          el("td", {}, [severityChip(r.severity)]),
+          el("td", {}, [stateChip(st.state)]),
+          el("td", { class: "o-table__num" }, [st.value == null ? "—" : fmt(st.value)]),
+          el("td", { class: "o-table__num" }, [r.evaluation_interval_seconds + "s"]),
+          el("td", { class: "o-table__actions" }, [ruleActions(r)]),
+        ]);
       });
-      view.appendChild(panel);
+      if (!rows.length) rows = [emptyRow(6, "No alert rules yet — create one.")];
+      view.appendChild(table("Alert rules", ["Rule", "Severity", "State", { text: "Value", num: true }, { text: "Every", num: true }, { text: "Actions", actions: true }], rows));
     }).catch(function (e) { alertsError(view, e); });
   }
 
   function ruleActions(r) {
-    var wrap = el("span", { class: "act", style: "width:200px;display:inline-flex;gap:6px;justify-content:flex-end" }, []);
-    var evalBtn = el("button", { class: "mini", title: "Evaluate now" }, ["Eval"]);
+    var wrap = el("span", { class: "mx-actions" }, []);
+    var evalBtn = el("button", { type: "button", class: "o-btn o-btn--secondary", title: "Evaluate now", "aria-label": "Evaluate " + r.name + " now" }, ["Eval"]);
     evalBtn.addEventListener("click", function () {
       apiSend("POST", "/api/v1/alerts/" + r.id + "/evaluate").then(route).catch(alertWindow);
     });
-    var toggle = el("button", { class: "mini", title: r.enabled ? "Disable" : "Enable" }, [r.enabled ? "Disable" : "Enable"]);
+    var verb = r.enabled ? "Disable" : "Enable";
+    var toggle = el("button", { type: "button", class: "o-btn o-btn--secondary", title: verb, "aria-label": verb + " " + r.name }, [verb]);
     toggle.addEventListener("click", function () {
       apiSend("POST", "/api/v1/alerts/" + r.id + "/" + (r.enabled ? "disable" : "enable")).then(route).catch(alertWindow);
     });
-    var del = el("button", { class: "mini danger", title: "Delete" }, ["Delete"]);
-    del.addEventListener("click", function () {
-      if (!window.confirm("Delete rule \"" + r.name + "\"? History is retained.")) return;
-      apiSend("DELETE", "/api/v1/alerts/" + r.id).then(route).catch(alertWindow);
-    });
+    var del = confirmButton("Delete", "Delete " + r.name, "Delete rule?",
+      "Delete rule \"" + r.name + "\"? History is retained.", "Delete rule", function () {
+        apiSend("DELETE", "/api/v1/alerts/" + r.id).then(route).catch(alertWindow);
+      });
     wrap.appendChild(evalBtn);
     wrap.appendChild(toggle);
     wrap.appendChild(del);
     return wrap;
   }
-
-  function alertWindow(err) { window.alert(String(err.message || err)); }
 
   function renderActiveAlerts(view) {
     Promise.all([api("/api/v1/alerts/active"), api("/api/v1/alerts")]).then(function (res) {
@@ -822,36 +974,27 @@
       var byId = {};
       rules.forEach(function (r) { byId[r.id] = r; });
       var firing = active.filter(function (a) { return a.status === "firing"; }).length;
-      view.appendChild(el("div", { class: "summary alerts-summary" }, [
-        el("span", { class: "mono down" }, [firing + " firing"]),
-        el("span", { class: "mono" }, [(active.length - firing) + " pending"]),
+      var pending = active.length - firing;
+      view.appendChild(el("div", { class: "mx-summary" }, [
+        tag(firing ? "warning" : "neutral", firing + " firing"),
+        tag(pending ? "info" : "neutral", pending + " pending"),
       ]));
-      var panel = el("div", { class: "panel" }, [
-        el("div", { class: "col-head" }, [
-          el("span", { style: "width:80px" }, ["Status"]),
-          el("span", { style: "width:90px" }, ["Severity"]),
-          el("span", { style: "flex:1.4" }, ["Rule"]),
-          el("span", { style: "width:110px;text-align:right" }, ["Value"]),
-          el("span", { style: "width:150px;text-align:right" }, ["Started"]),
-          el("span", { style: "width:110px;text-align:right;padding-right:8px" }, ["Duration"]),
-        ]),
-      ]);
-      if (!active.length) panel.appendChild(el("div", { class: "empty" }, ["No active alerts."]));
-      active.forEach(function (a) {
+      var rows = active.map(function (a) {
         var rule = byId[a.rule_id] || {};
-        panel.appendChild(el("div", { class: "row" }, [
-          el("span", { style: "width:80px" }, [stateChip(a.status)]),
-          el("span", { style: "width:90px" }, [severityChip(rule.severity)]),
-          el("span", { style: "flex:1.4" }, [
-            el("div", {}, [rule.name || a.rule_id]),
-            el("div", { class: "mono rule-q" }, [shortLabels(a.labels || {})]),
-          ]),
-          el("span", { class: "mono", style: "width:110px;text-align:right;display:inline-block" }, [fmt(a.current_value)]),
-          el("span", { class: "mono", style: "width:150px;text-align:right;display:inline-block" }, [tsText(a.started_at)]),
-          el("span", { class: "mono", style: "width:110px;text-align:right;display:inline-block;padding-right:8px" }, [durationSince(a.started_at)]),
-        ]));
+        return el("tr", {}, [
+          el("td", {}, [stateChip(a.status)]),
+          el("td", {}, [severityChip(rule.severity)]),
+          el("td", {}, [el("div", { class: "mx-rule" }, [
+            el("span", { class: "mx-rule__name" }, [rule.name || a.rule_id]),
+            el("span", { class: "mx-rule__q" }, [shortLabels(a.labels || {})]),
+          ])]),
+          el("td", { class: "o-table__num" }, [fmt(a.current_value)]),
+          el("td", { class: "o-table__secondary" }, [timeNode(a.started_at)]),
+          el("td", { class: "o-table__num" }, [durationSince(a.started_at)]),
+        ]);
       });
-      view.appendChild(panel);
+      if (!rows.length) rows = [emptyRow(6, "No active alerts.")];
+      view.appendChild(table("Active alerts", ["Status", "Severity", "Rule", { text: "Value", num: true }, "Started", { text: "Duration", num: true }], rows));
     }).catch(function (e) { alertsError(view, e); });
   }
 
@@ -860,35 +1003,30 @@
       var hist = res[0] || [], rules = res[1] || [];
       var byId = {};
       rules.forEach(function (r) { byId[r.id] = r; });
-      var panel = el("div", { class: "panel" }, [
-        el("div", { class: "col-head" }, [
-          el("span", { style: "width:160px" }, ["Time"]),
-          el("span", { style: "flex:1.2" }, ["Rule"]),
-          el("span", { style: "width:170px" }, ["Transition"]),
-          el("span", { style: "width:90px;text-align:right" }, ["Value"]),
-          el("span", { style: "flex:1;padding-left:16px" }, ["Reason"]),
-        ]),
-      ]);
-      if (!hist.length) panel.appendChild(el("div", { class: "empty" }, ["No transitions recorded yet."]));
       // Newest first.
-      hist.slice().reverse().forEach(function (h) {
+      var rows = hist.slice().reverse().map(function (h) {
         var rule = byId[h.rule_id] || {};
-        panel.appendChild(el("div", { class: "row" }, [
-          el("span", { class: "mono", style: "width:160px" }, [tsText(h.timestamp)]),
-          el("span", { style: "flex:1.2" }, [rule.name || h.rule_id]),
-          el("span", { style: "width:170px" }, [stateChip(h.previous_state), el("span", { class: "arrow" }, ["→"]), stateChip(h.new_state)]),
-          el("span", { class: "mono", style: "width:90px;text-align:right;display:inline-block" }, [fmt(h.value)]),
-          el("span", { style: "flex:1;padding-left:16px" }, [h.reason || ""]),
-        ]));
+        return el("tr", {}, [
+          el("td", { class: "o-table__secondary" }, [timeNode(h.timestamp)]),
+          el("td", {}, [rule.name || h.rule_id]),
+          el("td", {}, [el("span", { class: "mx-transition" }, [
+            stateChip(h.previous_state),
+            el("span", { class: "o-muted", "aria-label": "to" }, ["→"]),
+            stateChip(h.new_state),
+          ])]),
+          el("td", { class: "o-table__num" }, [fmt(h.value)]),
+          el("td", { class: "mx-wrap" }, [h.reason || ""]),
+        ]);
       });
-      view.appendChild(panel);
+      if (!rows.length) rows = [emptyRow(5, "No transitions recorded yet.")];
+      view.appendChild(table("Alert history", ["Time", "Rule", "Transition", { text: "Value", num: true }, "Reason"], rows));
     }).catch(function (e) { alertsError(view, e); });
   }
 
   /* ---------- rule editor ---------- */
   function renderRuleEditor(view, id) {
     alertsHead(view, "rules");
-    var form = el("div", { class: "panel editor" }, []);
+    var form = el("section", { class: "mx-panel mx-form", "aria-label": id ? "Edit rule" : "New rule" }, []);
     view.appendChild(form);
 
     Promise.all([
@@ -901,25 +1039,42 @@
     }).catch(function (e) { alertsError(form, e); });
   }
 
+  // field pairs a visible label with its control (text-field.md).
   function field(labelText, control) {
-    return el("label", { class: "field" }, [el("span", { class: "flabel" }, [labelText]), control]);
+    if (!control.id) control.id = nextId("mx-f");
+    return el("div", { class: "o-field" }, [el("label", { class: "o-field__label", for: control.id }, [labelText]), control]);
+  }
+
+  function input(attrs) {
+    attrs.class = "o-input" + (attrs.class ? " " + attrs.class : "");
+    return el("input", attrs);
+  }
+
+  function formError() {
+    var err = el("p", { class: "o-field__error", role: "alert" }, []);
+    err.hidden = true;
+    return {
+      node: err,
+      clear: function () { err.textContent = ""; err.hidden = true; },
+      show: function (e) { err.textContent = errText(e); err.hidden = false; },
+    };
   }
 
   function buildRuleForm(form, rule, datasources, id) {
     clear(form);
-    var name = el("input", { type: "text", value: rule.name || "", placeholder: "High error rate" });
-    var desc = el("input", { type: "text", value: rule.description || "", placeholder: "Optional description" });
-    var promql = el("textarea", { rows: "3", spellcheck: "false", placeholder: "sum(rate(http_requests_total{status=~\"5..\"}[5m])) > 5" });
+    var name = input({ type: "text", value: rule.name || "", placeholder: "High error rate" });
+    var desc = input({ type: "text", value: rule.description || "", placeholder: "Optional description" });
+    var promql = el("textarea", { class: "o-input o-input--multiline mx-mono", rows: "3", spellcheck: "false", placeholder: "sum(rate(http_requests_total{status=~\"5..\"}[5m])) > 5" });
     promql.value = rule.promql || "";
 
-    var dsSel = el("select", {}, datasources.map(function (d) {
+    var dsSel = el("select", { class: "o-input" }, datasources.map(function (d) {
       var o = el("option", { value: d.id }, [d.name + (d.source !== "api" ? " (" + d.source + ")" : "")]);
       if (d.id === rule.datasource_id) o.setAttribute("selected", "selected");
       return o;
     }));
     if (!datasources.length) dsSel.appendChild(el("option", { value: "" }, ["(default)"]));
 
-    var sevSel = el("select", {}, SEVERITIES.map(function (s) {
+    var sevSel = el("select", { class: "o-input" }, SEVERITIES.map(function (s) {
       var o = el("option", { value: s }, [s]);
       if (s === rule.severity) o.setAttribute("selected", "selected");
       return o;
@@ -930,31 +1085,31 @@
       sevSel.appendChild(o);
     }
 
-    var interval = el("input", { type: "number", min: "1", value: String(rule.evaluation_interval_seconds || 30) });
-    var forD = el("input", { type: "number", min: "0", value: String(rule.for_duration_seconds || 0) });
+    var interval = input({ type: "number", min: "1", value: String(rule.evaluation_interval_seconds || 30) });
+    var forD = input({ type: "number", min: "0", value: String(rule.for_duration_seconds || 0) });
     var enabled = el("input", { type: "checkbox" });
     if (rule.enabled !== false) enabled.setAttribute("checked", "checked");
 
-    var labelsEd = kvEditor(rule.labels || {});
-    var annEd = kvEditor(rule.annotations || {});
+    var labelsEd = kvEditor("Labels", "label", rule.labels || {});
+    var annEd = kvEditor("Annotations", "annotation", rule.annotations || {});
 
     form.appendChild(field("Name", name));
     form.appendChild(field("Description", desc));
     form.appendChild(field("PromQL expression", promql));
-    form.appendChild(el("div", { class: "field-row" }, [
+    form.appendChild(el("div", { class: "mx-form__row" }, [
       field("Datasource", dsSel),
       field("Severity", sevSel),
       field("Evaluation interval (s)", interval),
       field("For duration (s)", forD),
     ]));
-    form.appendChild(field("Labels", labelsEd.node));
-    form.appendChild(field("Annotations", annEd.node));
-    form.appendChild(el("label", { class: "field toggle" }, [enabled, el("span", {}, ["Enabled"])]));
+    form.appendChild(labelsEd.node);
+    form.appendChild(annEd.node);
+    form.appendChild(el("label", { class: "mx-check" }, [enabled, el("span", {}, ["Enabled"])]));
 
-    var err = el("div", { class: "form-err" }, []);
-    var save = el("button", { class: "run" }, [id ? "Save changes" : "Create rule"]);
+    var err = formError();
+    var save = el("button", { type: "button", class: "o-btn o-btn--primary" }, [id ? "Save changes" : "Create rule"]);
     save.addEventListener("click", function () {
-      clear(err);
+      err.clear();
       var body = {
         name: name.value.trim(),
         description: desc.value,
@@ -968,36 +1123,37 @@
         enabled: enabled.checked,
       };
       var p = id ? apiSend("PUT", "/api/v1/alerts/" + id, body) : apiSend("POST", "/api/v1/alerts", body);
-      p.then(function () { location.hash = "#/alerts"; }).catch(function (e) {
-        err.appendChild(el("span", {}, [String(e.message || e)]));
-      });
+      p.then(function () { location.hash = "#/alerts"; }).catch(err.show);
     });
-    var cancel = el("a", { class: "mini", href: "#/alerts" }, ["Cancel"]);
-    form.appendChild(el("div", { class: "form-actions" }, [save, cancel, err]));
+    var cancel = el("a", { class: "o-btn o-btn--secondary", href: "#/alerts" }, ["Cancel"]);
+    form.appendChild(el("div", { class: "mx-form__actions" }, [save, cancel]));
+    form.appendChild(err.node);
   }
 
-  // kvEditor builds a dynamic key/value editor seeded from obj.
-  function kvEditor(obj) {
-    var rows = el("div", { class: "kv-rows" }, []);
+  // kvEditor builds a dynamic key/value editor seeded from obj, as a named group.
+  function kvEditor(legend, noun, obj) {
+    var rows = el("div", { class: "mx-kv__rows" }, []);
+    var n = 0;
     function addRow(k, v) {
-      var key = el("input", { type: "text", value: k || "", placeholder: "key", class: "kv-key" });
-      var val = el("input", { type: "text", value: v || "", placeholder: "value", class: "kv-val" });
-      var rm = el("button", { class: "mini danger", title: "Remove" }, ["×"]);
-      var row = el("div", { class: "kv-row" }, [key, val, rm]);
+      n++;
+      var key = input({ type: "text", value: k || "", placeholder: "key", class: "mx-kv__key", "aria-label": cap(noun) + " " + n + " key" });
+      var val = input({ type: "text", value: v || "", placeholder: "value", class: "mx-kv__val", "aria-label": cap(noun) + " " + n + " value" });
+      var rm = el("button", { type: "button", class: "o-btn o-btn--quiet o-btn--icon", title: "Remove", "aria-label": "Remove " + noun + " " + n }, ["×"]);
+      var row = el("div", { class: "mx-kv__row" }, [key, val, rm]);
       rm.addEventListener("click", function () { rows.removeChild(row); });
       rows.appendChild(row);
     }
     Object.keys(obj || {}).forEach(function (k) { addRow(k, obj[k]); });
-    var add = el("button", { class: "mini", type: "button" }, ["+ Add"]);
+    var add = el("button", { class: "o-btn o-btn--secondary", type: "button" }, ["Add " + noun]);
     add.addEventListener("click", function () { addRow("", ""); });
-    var node = el("div", { class: "kv" }, [rows, add]);
+    var node = el("fieldset", { class: "o-field mx-kv" }, [el("legend", { class: "o-field__label" }, [legend]), rows, add]);
     return {
       node: node,
       value: function () {
         var out = {};
-        rows.querySelectorAll(".kv-row").forEach(function (r) {
-          var k = r.querySelector(".kv-key").value.trim();
-          var v = r.querySelector(".kv-val").value;
+        rows.querySelectorAll(".mx-kv__row").forEach(function (r) {
+          var k = r.querySelector(".mx-kv__key").value.trim();
+          var v = r.querySelector(".mx-kv__val").value;
           if (k) out[k] = v;
         });
         return out;
@@ -1009,58 +1165,48 @@
   function renderDatasources(view) {
     api("/api/v1/datasources").then(function (list) {
       list = list || [];
-      var panel = el("div", { class: "panel" }, [
-        el("div", { class: "col-head" }, [
-          el("span", { style: "flex:1" }, ["Name"]),
-          el("span", { style: "flex:1.4" }, ["URL"]),
-          el("span", { style: "width:90px" }, ["Auth"]),
-          el("span", { style: "width:90px" }, ["Source"]),
-          el("span", { style: "width:160px;text-align:right;padding-right:8px" }, ["Actions"]),
-        ]),
-      ]);
-      list.forEach(function (d) {
-        var acts = el("span", { style: "width:160px;display:inline-flex;gap:6px;justify-content:flex-end" }, []);
-        var test = el("button", { class: "mini" }, ["Test"]);
+      var rows = list.map(function (d) {
+        var acts = el("span", { class: "mx-actions" }, []);
+        var test = el("button", { type: "button", class: "o-btn o-btn--secondary", "aria-label": "Test " + d.name }, ["Test"]);
         test.addEventListener("click", function () {
           apiSend("POST", "/api/v1/datasources/" + d.id + "/test")
-            .then(function () { window.alert("Datasource OK"); })
+            .then(function () { toast("ok", "Datasource OK"); })
             .catch(alertWindow);
         });
         acts.appendChild(test);
         if (d.source === "api") {
-          var del = el("button", { class: "mini danger" }, ["Delete"]);
-          del.addEventListener("click", function () {
-            if (!window.confirm("Delete datasource \"" + d.name + "\"?")) return;
-            apiSend("DELETE", "/api/v1/datasources/" + d.id).then(route).catch(alertWindow);
-          });
-          acts.appendChild(del);
+          acts.appendChild(confirmButton("Delete", "Delete " + d.name, "Delete datasource?",
+            "Delete datasource \"" + d.name + "\"?", "Delete datasource", function () {
+              apiSend("DELETE", "/api/v1/datasources/" + d.id).then(route).catch(alertWindow);
+            }));
         } else {
-          acts.appendChild(el("span", { class: "mono", "data-dim": "1", style: "align-self:center" }, ["read-only"]));
+          acts.appendChild(el("span", { class: "mx-attr" }, ["read-only"]));
         }
-        panel.appendChild(el("div", { class: "row" }, [
-          el("span", { style: "flex:1" }, [d.name]),
-          el("span", { class: "mono", style: "flex:1.4" }, [d.base_url]),
-          el("span", { style: "width:90px" }, [d.auth_type]),
-          el("span", { style: "width:90px" }, [d.source]),
-          acts,
-        ]));
+        return el("tr", {}, [
+          el("td", {}, [d.name]),
+          el("td", { class: "o-table__code" }, [d.base_url]),
+          el("td", {}, [d.auth_type]),
+          el("td", {}, [d.source]),
+          el("td", { class: "o-table__actions" }, [acts]),
+        ]);
       });
-      view.appendChild(panel);
+      if (!rows.length) rows = [emptyRow(5, "No datasources.")];
+      view.appendChild(table("Datasources", ["Name", "URL", "Auth", "Source", { text: "Actions", actions: true }], rows));
       view.appendChild(datasourceCreator());
     }).catch(function (e) { alertsError(view, e); });
   }
 
   function datasourceCreator() {
-    var name = el("input", { type: "text", placeholder: "remote-prometheus" });
-    var url = el("input", { type: "text", placeholder: "https://prom.example" });
-    var authSel = el("select", {}, ["none", "bearer", "basic"].map(function (a) { return el("option", { value: a }, [a]); }));
-    var cred = el("input", { type: "password", placeholder: "bearer token / password" });
-    var user = el("input", { type: "text", placeholder: "basic user (basic only)" });
-    var timeout = el("input", { type: "number", min: "1", value: "30000" });
-    var err = el("div", { class: "form-err" }, []);
-    var add = el("button", { class: "run" }, ["Add datasource"]);
+    var name = input({ type: "text", placeholder: "remote-prometheus" });
+    var url = input({ type: "text", placeholder: "https://prom.example" });
+    var authSel = el("select", { class: "o-input" }, ["none", "bearer", "basic"].map(function (a) { return el("option", { value: a }, [a]); }));
+    var cred = input({ type: "password", placeholder: "bearer token / password", autocomplete: "off" });
+    var user = input({ type: "text", placeholder: "basic user (basic only)" });
+    var timeout = input({ type: "number", min: "1", value: "30000" });
+    var err = formError();
+    var add = el("button", { type: "button", class: "o-btn o-btn--primary" }, ["Add datasource"]);
     add.addEventListener("click", function () {
-      clear(err);
+      err.clear();
       var body = {
         name: name.value.trim(),
         type: "prometheus",
@@ -1071,21 +1217,22 @@
       };
       if (authSel.value === "bearer") body.credentials = cred.value;
       if (authSel.value === "basic") { body.basic_user = user.value; body.basic_pass = cred.value; }
-      apiSend("POST", "/api/v1/datasources", body).then(route).catch(function (e) {
-        err.appendChild(el("span", {}, [String(e.message || e)]));
-      });
+      apiSend("POST", "/api/v1/datasources", body).then(route).catch(err.show);
     });
-    return el("div", { class: "panel editor" }, [
-      el("div", { class: "panel-title" }, ["Add a datasource"]),
-      el("div", { class: "field-row" }, [field("Name", name), field("URL", url)]),
-      el("div", { class: "field-row" }, [field("Auth", authSel), field("Credential", cred), field("Basic user", user), field("Timeout (ms)", timeout)]),
-      el("div", { class: "form-actions" }, [add, err]),
+    var titleId = nextId("mx-ds");
+    return el("section", { class: "mx-panel mx-form", "aria-labelledby": titleId }, [
+      el("h2", { class: "mx-panel__title", id: titleId }, ["Add a datasource"]),
+      el("div", { class: "mx-form__row" }, [field("Name", name), field("URL", url)]),
+      el("div", { class: "mx-form__row" }, [field("Auth", authSel), field("Credential", cred), field("Basic user", user), field("Timeout (ms)", timeout)]),
+      el("div", { class: "mx-form__actions" }, [add]),
+      err.node,
     ]);
   }
 
   /* ---------- boot ---------- */
-  initTheme();
+  initConfirm();
   window.addEventListener("hashchange", route);
+  window.addEventListener("resize", onResize);
   if (!location.hash) location.hash = "#/graph";
   route();
 })();

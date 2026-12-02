@@ -1,47 +1,53 @@
 <!DOCTYPE html>
-<html lang="en" data-theme="dark">
+<html lang="en" data-tint="cobalt" data-profile="operator">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>omni-metrics</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=IBM+Plex+Sans:wght@300;400;500;600;700&display=swap" rel="stylesheet" />
+  <!-- Omni UI 0.2.3 (omni-ui.css, omni-ui.js), copied from the omni-ui release tag and never edited here.
+       Tint cobalt, operator profile: dark, compact, mono figures, system fonts only. -->
+  <link rel="stylesheet" href="/omni-ui.css" />
   <link rel="stylesheet" href="/styles.css" />
+  <script src="/omni-ui.js" defer></script>
 </head>
 <body>
-  <header class="topbar">
-    <div class="cluster">
-      <a class="brand" href="#/graph" aria-label="omni-metrics home">
-        <svg width="26" height="26" viewBox="0 0 26 26" fill="none" aria-hidden="true">
-          <circle cx="13" cy="13" r="11" stroke="var(--border)" stroke-width="2"/>
-          <path d="M4.2 17.5 A11 11 0 0 1 21.8 17.5" stroke="var(--accent)" stroke-width="2.4" stroke-linecap="round"/>
-          <path d="M13 13 L18 8.6" stroke="var(--accent)" stroke-width="2.2" stroke-linecap="round"/>
-          <circle cx="13" cy="13" r="2.2" fill="var(--accent)"/>
+  <a class="mx-skip" href="#view">Skip to content</a>
+  <div class="o-shell">
+    <header class="o-shell__bar mx-bar">
+      <a class="o-shell__brand mx-brand" href="#/graph" aria-label="omni-metrics home">
+        <svg class="mx-gauge" width="22" height="22" viewBox="0 0 26 26" fill="none" aria-hidden="true">
+          <circle class="mx-gauge__ring" cx="13" cy="13" r="11" stroke-width="2"/>
+          <path class="mx-gauge__needle" d="M4.2 17.5 A11 11 0 0 1 21.8 17.5" stroke-width="2.4" stroke-linecap="round"/>
+          <path class="mx-gauge__needle" d="M13 13 L18 8.6" stroke-width="2.2" stroke-linecap="round"/>
+          <circle class="mx-gauge__hub" cx="13" cy="13" r="2.2"/>
         </svg>
-        <span class="wordmark"><b>omni</b><span class="muted">metrics</span></span>
+        <span><span class="o-shell__brand-name mx-wordmark"><b>omni</b>metrics</span><span class="o-shell__brand-addr">omni/metrics</span></span>
       </a>
-      <nav class="nav" id="nav">
+      <nav class="mx-nav" id="nav" aria-label="Main">
         <a href="#/graph" data-route="graph">Graph</a>
         <a href="#/targets" data-route="targets">Targets</a>
         <a href="#/pushers" data-route="pushers">Pushers</a>
         <a href="#/alerts" data-route="alerts">Alerts</a>
         <a href="#/status" data-route="status">Status</a>
       </nav>
+      <div class="mx-bar__end">
+        <span class="o-tag o-tag--plain o-tag--info mx-live" id="live" title="Scrapes every 15 s. The console does not refresh by itself."><span class="o-tag__glyph" aria-hidden="true">◆</span><span id="live-text">Live · 15s</span></span>
+        <a class="o-switcher mx-switcher" href="http://omni/"><span class="o-switcher__prefix">omni/</span><span class="o-switcher__label">Go to…</span></a>
+      </div>
+    </header>
+    <main id="view" class="o-shell__main mx-view" tabindex="-1"></main>
+  </div>
+
+  <!-- One confirm dialog, filled in by app.js for each destructive action (dialog.md).
+       Triggers carry data-o-dialog="mx-confirm"; omni-ui.js opens it and returns focus. -->
+  <dialog class="o-dialog" id="mx-confirm" aria-labelledby="mx-confirm-title" aria-describedby="mx-confirm-body">
+    <h2 class="o-dialog__header" id="mx-confirm-title">Delete?</h2>
+    <p class="o-dialog__body" id="mx-confirm-body"></p>
+    <div class="o-dialog__footer">
+      <button type="button" class="o-btn o-btn--secondary" data-o-close="">Cancel</button>
+      <button type="button" class="o-btn o-btn--destructive" data-o-close="confirm" id="mx-confirm-ok">Delete</button>
     </div>
-    <div class="cluster">
-      <div class="live" id="live"><span class="dot ok"></span><span class="mono" id="live-text">live · 15s</span></div>
-      <button class="theme-toggle" id="theme-toggle" aria-label="Toggle color theme">
-        <span class="seg" data-theme-btn="dark" title="Dark">
-          <svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12.8A9 9 0 1 1 11.2 3 7 7 0 0 0 21 12.8Z" fill="currentColor"/></svg>
-        </span>
-        <span class="seg" data-theme-btn="light" title="Light">
-          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="4.5"/><path d="M12 2v2M12 20v2M2 12h2M20 12h2M5 5l1.4 1.4M17.6 17.6 19 19M19 5l-1.4 1.4M6.4 17.6 5 19"/></svg>
-        </span>
-      </button>
-    </div>
-  </header>
-  <main id="view" class="view"></main>
+  </dialog>
   <script src="/app.js" defer></script>
 </body>
 </html>

@@ -3,8 +3,8 @@
 A Prometheus-shaped metrics system in Go — a single self-contained binary that
 **scrapes** targets, **stores** samples in an in-memory head block backed by a
 write-ahead log, evaluates a **PromQL** subset, and serves a
-Prometheus-compatible **HTTP API** plus an embedded **web console** with dark and
-light themes.
+Prometheus-compatible **HTTP API** plus an embedded **web console** on the Omni
+UI design system (operator profile, dark).
 
 > Milestone 1: a thin but end-to-end vertical slice. See
 > [the design spec](docs/superpowers/specs/2026-06-15-omni-metrics-m1-design.md)
@@ -38,9 +38,14 @@ light themes.
 - **Prometheus-compatible API**: `/api/v1/query`, `/query_range`, `/series`,
   `/labels`, `/label/<name>/values`, `/targets`, `/status/buildinfo`, `/metadata`,
   and self-instrumentation at `/metrics`.
-- **Embedded web console**: query & graph (hand-rolled theme-aware SVG chart),
-  scrape targets, and runtime status — **dark + light** from a single set of CSS
-  design tokens, AA-contrast verified.
+- **Embedded web console**: query & graph (hand-rolled SVG chart, with a table
+  view of the same range data), scrape targets, pushers, alerting and runtime
+  status. It is built on **Omni UI** (`web/assets/omni-ui.css` and `omni-ui.js`,
+  copied unedited from an omni-ui release tag) with the cobalt tint and the
+  operator profile: dark, compact, system fonts, statuses as a glyph and a word.
+  `web/assets/styles.css` only lays out the console's own pieces with Omni UI
+  tokens. To move to a new Omni UI release, copy both files from the new tag and
+  update the hashes in `web/web_test.go`.
 - A **cardinality guard** (head series cap + per-scrape sample limit) to bound
   runaway label cardinality.
 

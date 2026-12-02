@@ -276,10 +276,18 @@
       headers: { "Content-Type": "application/json", Accept: "application/json" },
       body: body ? JSON.stringify(body) : undefined,
     }).then(function (r) {
+      // Errors keep the HTTP status and errorType, so a form can tell a duplicate
+      // name (409) from a validation error (400) or a server failure.
+      function fail(msg, errorType) {
+        var e = new Error(msg);
+        e.status = r.status;
+        e.errorType = errorType || "";
+        throw e;
+      }
       return r.json().then(function (b) {
-        if (b.status !== "success") throw new Error(b.error || ("HTTP " + r.status));
+        if (b.status !== "success") fail(b.error || ("HTTP " + r.status), b.errorType);
         return b.data;
-      });
+      }, function () { fail("HTTP " + r.status); });
     });
   }
 
@@ -1255,6 +1263,30 @@
     return el("input", attrs);
   }
 
+  // withError adds a field's error line (o-field__error) under its control.
+  function withError(fieldNode, errNode) { fieldNode.appendChild(errNode); return fieldNode; }
+
+  // formNotice is a form's slot for a critical o-notice (role=alert), empty and
+  // hidden until a failure needs saying.
+  function formNotice() {
+    var slot = el("div", {}, []);
+    slot.hidden = true;
+    return {
+      node: slot,
+      clear: function () { clear(slot); slot.hidden = true; },
+      show: function (message) { clear(slot); slot.appendChild(notice(message)); slot.hidden = false; },
+    };
+  }
+
+  // addFailure says why adding a datasource failed, in words: the server's own
+  // sentence for a validation error (400), a summary otherwise, never its raw
+  // storage text.
+  function addFailure(e) {
+    if (e.status === 400 && e.message) return "Couldn't add the datasource: " + e.message + ".";
+    if (e.status) return "Couldn't add the datasource: the server failed (HTTP " + e.status + "). Try again.";
+    return "Couldn't add the datasource: the server didn't answer. Check that it is running, then try again.";
+  }
+
   function formError() {
     var err = el("p", { class: "o-field__error", role: "alert" }, []);
     err.hidden = true;
@@ -1403,7 +1435,7 @@
       });
       if (!rows.length) rows = [emptyRow(5, "No datasources.")];
       var wrap = table("Datasources", ["Name", "URL", "Auth", "Source", { text: "Actions", actions: true }], rows);
-      var form = datasourceCreator(view);
+      var form = datasourceCreator(view, list.map(function (d) { return d.name; }));
       var oldWrap = view.querySelector(":scope > .o-table-wrap"), oldForm = view.querySelector(":scope > .mx-form");
       if (oldWrap) view.replaceChild(wrap, oldWrap); else view.appendChild(wrap);
       if (focusId) {
@@ -1415,17 +1447,40 @@
     }).catch(function (e) { alertsError(view, e); });
   }
 
-  function datasourceCreator(view) {
+  // datasourceCreator builds the add form. names are the datasources already
+  // listed: a name in use is a field error on Name (text-field.md: ■ and the
+  // words, aria-invalid, aria-describedby), before any request, and again if the
+  // server answers 409. Any other failure is a critical notice under the form,
+  // in words, never the server's raw storage text.
+  function datasourceCreator(view, names) {
     var name = input({ type: "text", placeholder: "remote-prometheus" });
+    var nameErrId = nextId("mx-f-err");
+    var nameErr = el("p", { class: "o-field__error", id: nameErrId }, []);
+    nameErr.hidden = true;
+    function nameTaken(n) {
+      nameErr.textContent = "A datasource named \"" + n + "\" already exists. Choose another name.";
+      nameErr.hidden = false;
+      name.setAttribute("aria-invalid", "true");
+      name.setAttribute("aria-describedby", nameErrId);
+      name.focus();
+    }
+    function clearNameErr() {
+      nameErr.textContent = "";
+      nameErr.hidden = true;
+      name.removeAttribute("aria-invalid");
+      name.removeAttribute("aria-describedby");
+    }
+    name.addEventListener("input", clearNameErr);
     var url = input({ type: "text", placeholder: "https://prom.example" });
     var authSel = el("select", { class: "o-input" }, ["none", "bearer", "basic"].map(function (a) { return el("option", { value: a }, [a]); }));
     var cred = input({ type: "password", placeholder: "bearer token / password", autocomplete: "off" });
     var user = input({ type: "text", placeholder: "basic user (basic only)" });
     var timeout = input({ type: "number", min: "1", value: "30000" });
-    var err = formError();
+    var err = formNotice();
     var add = el("button", { type: "button", class: "o-btn o-btn--primary" }, ["Add datasource"]);
     add.addEventListener("click", function () {
       err.clear();
+      clearNameErr();
       var body = {
         name: name.value.trim(),
         type: "prometheus",
@@ -1436,15 +1491,19 @@
       };
       if (authSel.value === "bearer") body.credentials = cred.value;
       if (authSel.value === "basic") { body.basic_user = user.value; body.basic_pass = cred.value; }
+      if (body.name && (names || []).indexOf(body.name) >= 0) { nameTaken(body.name); return; }
       // Refresh in place (a fresh form) and focus the new datasource's row.
       apiSend("POST", "/api/v1/datasources", body).then(function (ds) {
         renderDatasources(view, ds && ds.id);
-      }).catch(err.show);
+      }).catch(function (e) {
+        if (e.status === 409) nameTaken(body.name); // the API's conflict on create is a name in use
+        else err.show(addFailure(e));
+      });
     });
     var titleId = "mx-ds-add"; // also the focus target after the last datasource is deleted
     return el("section", { class: "mx-panel mx-form", "aria-labelledby": titleId }, [
       el("h2", { class: "mx-panel__title", id: titleId }, ["Add a datasource"]),
-      el("div", { class: "mx-form__row" }, [field("Name", name), field("URL", url)]),
+      el("div", { class: "mx-form__row" }, [withError(field("Name", name), nameErr), field("URL", url)]),
       el("div", { class: "mx-form__row" }, [field("Auth", authSel), field("Credential", cred), field("Basic user", user), field("Timeout (ms)", timeout)]),
       el("div", { class: "mx-form__actions" }, [add]),
       err.node,

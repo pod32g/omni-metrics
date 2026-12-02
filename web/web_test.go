@@ -109,6 +109,14 @@ func TestOmniUI050ComponentsShip(t *testing.T) {
 			t.Errorf("app.js missing %s", want)
 		}
 	}
+	// A datasource name in use is a field error on Name (■ and the words,
+	// aria-invalid), and other add failures are a notice in words, never the
+	// server's raw storage text.
+	for _, want := range []string{"function nameTaken", `name.setAttribute("aria-invalid", "true")`, `"o-field__error", id: nameErrId`, "e.status === 409", "function addFailure"} {
+		if !strings.Contains(js, want) {
+			t.Errorf("app.js missing %s", want)
+		}
+	}
 	if strings.Contains(js, ".then(route)") {
 		t.Error("app.js still re-renders the whole view after an action (.then(route)), which drops focus to <body>")
 	}

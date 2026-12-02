@@ -38,7 +38,6 @@
 
 .mx-bar__end { display: flex; align-items: center; gap: var(--omni-space-3); margin-left: auto; }
 .mx-switcher { margin: 0; }
-.mx-live { font-family: var(--omni-font-family-mono); }
 
 /* ---- layout: one scroller per view ---- */
 .mx-view { display: flex; flex-direction: column; gap: var(--omni-space-4); }

@@ -104,7 +104,9 @@ func TestIndexIsAnOperatorConsoleOnOmniUI(t *testing.T) {
 			t.Errorf("index.html missing %s", want)
 		}
 	}
-	for _, gone := range []string{"fonts.googleapis.com", "fonts.gstatic.com", "IBM Plex", "theme-toggle", "data-theme="} {
+	// "Live" is gone too: nothing in the console polls the API, so a static
+	// live indicator would claim a state the page does not know.
+	for _, gone := range []string{"fonts.googleapis.com", "fonts.gstatic.com", "IBM Plex", "theme-toggle", "data-theme=", "Live ·", `id="live"`} {
 		if strings.Contains(html, gone) {
 			t.Errorf("index.html still contains %q", gone)
 		}

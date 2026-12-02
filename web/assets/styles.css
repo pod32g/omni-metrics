@@ -76,9 +76,7 @@
 /* ---- tables ---- */
 .mx-series { display: inline-flex; align-items: center; gap: var(--omni-space-2); }
 .mx-wrap { white-space: normal; min-width: 24ch; max-width: 56ch; overflow-wrap: anywhere; }
-.mx-rule { display: flex; flex-direction: column; gap: 2px; padding-block: var(--omni-space-1); }
 .mx-rule__name { font-family: var(--omni-font-family-sans); font-weight: 600; display: inline-flex; align-items: center; gap: var(--omni-space-2); }
-.mx-rule__q { max-width: 56ch; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--omni-color-text-secondary); }
 .mx-row--disabled > td { color: var(--omni-color-text-secondary); }
 .mx-transition { display: inline-flex; align-items: center; gap: var(--omni-space-1); }
 .mx-actions { display: inline-flex; align-items: center; gap: var(--omni-space-1); justify-content: flex-end; }

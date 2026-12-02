@@ -1110,13 +1110,14 @@
       var rules = res[0] || [], idx = ruleStateIndex(res[1] || []);
       var rows = rules.map(function (r) {
         var st = idx[r.id] || { state: "ok", value: null };
-        var nameCell = el("td", {}, [el("div", { class: "mx-rule" }, [
+        // The query sits under the name as an o-table__sub line (data-table.md, 0.5.0).
+        var nameCell = el("td", {}, [
           el("span", { class: "mx-rule__name" }, [
             el("a", { href: "#/alerts/edit/" + r.id }, [r.name]),
             r.enabled ? null : tag("neutral", "Disabled"),
           ]),
-          el("span", { class: "mx-rule__q" }, [r.promql]),
-        ])]);
+          el("span", { class: "o-table__sub" }, [r.promql]),
+        ]);
         return el("tr", { class: r.enabled ? null : "mx-row--disabled" }, [
           nameCell,
           el("td", {}, [severityChip(r.severity)]),
@@ -1170,10 +1171,10 @@
         return el("tr", {}, [
           el("td", {}, [stateChip(a.status)]),
           el("td", {}, [severityChip(rule.severity)]),
-          el("td", {}, [el("div", { class: "mx-rule" }, [
+          el("td", {}, [
             el("span", { class: "mx-rule__name" }, [rule.name || a.rule_id]),
-            el("span", { class: "mx-rule__q" }, [shortLabels(a.labels || {})]),
-          ])]),
+            el("span", { class: "o-table__sub" }, [shortLabels(a.labels || {})]),
+          ]),
           el("td", { class: "o-table__num" }, [fmt(a.current_value)]),
           el("td", { class: "o-table__secondary" }, [timeNode(a.started_at)]),
           el("td", { class: "o-table__num" }, [durationSince(a.started_at)]),

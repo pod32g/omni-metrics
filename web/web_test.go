@@ -69,8 +69,8 @@ func TestQueryUXShips(t *testing.T) {
 // and updating these hashes and the version.
 func TestOmniUIBundleIsTheReleaseUnedited(t *testing.T) {
 	cases := []struct{ path, contentType, header, sha string }{
-		{"/omni-ui.css", "text/css", "/*! Omni UI CSS 0.5.0 ", "950d7ea3b902ce8164dc8b14482b70978e6967c828f74382f4dfc9f650c2b5d5"},
-		{"/omni-ui.js", "javascript", "/*! Omni UI JS 0.5.0 ", "b3a61ebf04c434014d72d5fd89a7bb8f418577093473f741775377217f4aef87"},
+		{"/omni-ui.css", "text/css", "/*! Omni UI CSS 0.6.0 ", "0ac2b8c1ce496a331f86ba013dec33772be6bedc8ab27d8834d34e8d82c13e2e"},
+		{"/omni-ui.js", "javascript", "/*! Omni UI JS 0.6.0 ", "cf397b9cf5ea377992fd8885052ea07d22b7d11fa4b2e50dfa16becb1b84fd14"},
 	}
 	for _, tc := range cases {
 		rec := get(t, tc.path)
@@ -96,7 +96,7 @@ func TestOmniUIBundleIsTheReleaseUnedited(t *testing.T) {
 // compact row buttons.
 func TestOmniUI050ComponentsShip(t *testing.T) {
 	js := get(t, "/app.js").Body.String()
-	for _, want := range []string{`class: "o-tabs"`, "o-tabs__tab", "o-chart__tooltip", "omni.seriesFor", "o-btn--compact", "dropRow"} {
+	for _, want := range []string{`class: "o-tabs"`, "o-tabs__tab", "o-chart__tooltip", "omni.seriesFor", "o-btn--compact", "dropRow", "o-chart__cursor", "o-table__sub--code"} {
 		if !strings.Contains(js, want) {
 			t.Errorf("app.js missing %q", want)
 		}
@@ -121,7 +121,7 @@ func TestOmniUI050ComponentsShip(t *testing.T) {
 		t.Error("app.js still re-renders the whole view after an action (.then(route)), which drops focus to <body>")
 	}
 	css := get(t, "/styles.css").Body.String()
-	for _, gone := range []string{".mx-tabs", ".mx-ac {", ".mx-ac__"} {
+	for _, gone := range []string{".mx-tabs", ".mx-ac {", ".mx-ac__", ".mx-chart__cursor"} {
 		if strings.Contains(css, gone) {
 			t.Errorf("styles.css still has %s, which Omni UI 0.5.0 replaces", gone)
 		}

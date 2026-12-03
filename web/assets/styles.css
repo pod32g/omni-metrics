@@ -7,7 +7,8 @@
    glyph and a word), the chart o-chart with an o-legend and o-chart__tooltip,
    the Alerts sub-nav o-tabs, the query suggestions o-combobox. Product classes
    are prefixed mx-. Omni UI 0.4.0 replaced this file's former top-nav, chart
-   and operator-table workarounds; 0.5.0 its sub-tabs and suggestion list. */
+   and operator-table workarounds; 0.5.0 its sub-tabs and suggestion list;
+   0.6.0 its chart cursor. */
 
 /* ---- app bar (o-shell__bar with o-shell__topnav) ---- */
 .mx-gauge { flex: none; }
@@ -58,8 +59,6 @@
 .mx-chart { margin: 0; padding: var(--omni-space-3) var(--omni-space-3) var(--omni-space-1); }
 .mx-chart__plot { position: relative; } /* holds the o-chart__tooltip */
 .mx-chart__plot svg { display: block; }
-/* The hover cursor: 1 px color.text.primary (chart-theme.md); Omni UI 0.5.0 has no class for it. */
-.mx-chart__cursor { stroke: var(--omni-color-text-primary); pointer-events: none; }
 .mx-chart__tooltip-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--omni-color-text-secondary); }
 .mx-chart text { font-family: var(--omni-font-family-mono); font-size: var(--omni-type-data); font-variant-numeric: tabular-nums; }
 .mx-chart__table { max-height: 340px; }

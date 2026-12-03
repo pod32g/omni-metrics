@@ -1,4 +1,4 @@
-/* omni-metrics console — dependency-free SPA on Omni UI 0.5.0 (tint cobalt,
+/* omni-metrics console — dependency-free SPA on Omni UI 0.6.0 (tint cobalt,
    operator profile). Talks to the Prometheus-compatible API and renders a
    hand-rolled SVG chart.
 
@@ -771,10 +771,9 @@
       svg.appendChild(n);
       return n;
     }
-    var cursor = svgEl("line", "mx-chart__cursor");
+    var cursor = svgEl("line", "o-chart__cursor"); // 0.6.0: the 1 px cursor line
     cursor.setAttribute("y1", g.y0);
     cursor.setAttribute("y2", g.y1);
-    cursor.setAttribute("stroke-width", "1");
     var dots = matrix.map(function (s, idx) {
       var c = svgEl("circle", "o-chart__series--" + seriesNo(idx));
       c.setAttribute("r", "3");
@@ -1122,13 +1121,13 @@
       var rules = res[0] || [], idx = ruleStateIndex(res[1] || []);
       var rows = rules.map(function (r) {
         var st = idx[r.id] || { state: "ok", value: null };
-        // The query sits under the name as an o-table__sub line (data-table.md, 0.5.0).
+        // The query sits under the name as an o-table__sub line; --code (0.6.0) lets it break anywhere.
         var nameCell = el("td", {}, [
           el("span", { class: "mx-rule__name" }, [
             el("a", { href: "#/alerts/edit/" + r.id }, [r.name]),
             r.enabled ? null : tag("neutral", "Disabled"),
           ]),
-          el("span", { class: "o-table__sub" }, [r.promql]),
+          el("span", { class: "o-table__sub o-table__sub--code" }, [r.promql]),
         ]);
         return el("tr", { class: r.enabled ? null : "mx-row--disabled" }, [
           nameCell,
@@ -1199,7 +1198,7 @@
           el("td", {}, [severityChip(rule.severity)]),
           el("td", {}, [
             el("span", { class: "mx-rule__name" }, [rule.name || a.rule_id]),
-            el("span", { class: "o-table__sub" }, [shortLabels(a.labels || {})]),
+            el("span", { class: "o-table__sub o-table__sub--code" }, [shortLabels(a.labels || {})]),
           ]),
           el("td", { class: "o-table__num" }, [fmt(a.current_value)]),
           el("td", { class: "o-table__secondary" }, [timeNode(a.started_at)]),

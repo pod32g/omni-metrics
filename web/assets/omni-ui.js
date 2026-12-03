@@ -1,4 +1,4 @@
-/*! Omni UI JS 0.5.0 (omni-ui, ADR 0007). Copy this file in; do not edit it in the product.
+/*! Omni UI JS 0.6.0 (omni-ui, ADR 0007). Copy this file in; do not edit it in the product.
  *  Built from tokens/ + packages/css/omni-ui.css by tools/build_tokens.py. */
 /* Omni UI behaviour: theme choice and its change event, token lookup, dialogs, toasts, the omni/ palette,
  * tabs, row menus, comboboxes, copy buttons, toggles, the folding sidebar and the chart series helper.
@@ -158,9 +158,10 @@
     mo.observe(doc.body, { childList: true, subtree: true });
     timer = setTimeout(function () { mo.disconnect(); }, 10000);
   }
-  /* Initial focus (dialog.md): [autofocus]; else a form's first field (not in a confirm); else Cancel. */
+  /* Initial focus (dialog.md): [autofocus] or [data-autofocus] (React's autoFocus writes no attribute; 0.6.0);
+     else a form's first field (not in a confirm); else Cancel. */
   function initialFocus(dlg) {
-    var f = dlg.querySelector('[autofocus]');
+    var f = dlg.querySelector('[autofocus], [data-autofocus]');
     if (!f && dlg.getAttribute('role') !== 'alertdialog') {
       f = all('input:not([type="hidden"]):not([disabled]), select:not([disabled]), textarea:not([disabled])', dlg).filter(visible)[0] || null;
     }
@@ -168,12 +169,14 @@
       dlg.querySelector('button:not(.o-dialog__close)') || dlg.querySelector('button');
     if (f) f.focus();
   }
-  function openDialog(dlg, trigger) {
+  function openDialog(dlg, trigger, focusTarget) {
     remember(dlg, trigger);
     dlg.returnValue = '';                          /* so Escape after an earlier confirm never reads as a confirm */
     dlg.showModal();
     setExpanded(dlg.id, true);
-    initialFocus(dlg);
+    if (typeof focusTarget === 'string') focusTarget = dlg.querySelector(focusTarget);
+    if (focusTarget && dlg.contains(focusTarget)) focusTarget.focus(); else initialFocus(dlg);
+    watchDialogs();
   }
   doc.addEventListener('click', function (ev) {
     var opener = ev.target.closest && ev.target.closest('[data-o-dialog]');
@@ -199,6 +202,42 @@
     var rec = forget(ev.target);
     if (rec) restore(rec);
   }, true);
+  /* An open dialog removed from the page (a SPA navigates away after "Eliminar repositorio") fires no close event
+     (0.6.0). While a dialog is open, removals are watched: focus that fell with the dialog goes to its trigger, else the
+     trigger's nearest surviving ancestor inside <main>, else <main>. */
+  var dialogWatch = null;
+  function watchDialogs() {
+    if (dialogWatch || !window.MutationObserver || !doc.body) return;
+    dialogWatch = new MutationObserver(function (records) {
+      records.forEach(function (r) {
+        [].forEach.call(r.removedNodes, function (n) {
+          if (n.nodeType !== 1) return;
+          if (n.matches('dialog[open]')) dialogRemoved(n);
+          all('dialog[open]', n).forEach(dialogRemoved);
+        });
+      });
+      if (!doc.querySelector('dialog[open]')) { dialogWatch.disconnect(); dialogWatch = null; }
+    });
+    dialogWatch.observe(doc.body, { childList: true, subtree: true });
+  }
+  function dialogRemoved(dlg) {
+    var rec = forget(dlg), a = doc.activeElement;
+    if (a && a !== doc.body && a.isConnected && !dlg.contains(a)) return;   /* focus is already somewhere real */
+    var main = doc.querySelector('main, [role="main"]'), target = null;
+    if (rec && visible(rec.trigger)) target = rec.trigger;
+    for (var i = 1; rec && !target && i < rec.path.length; i++) {
+      var n = rec.path[i].node;
+      if (!visible(n)) continue;
+      if (main && (n === main || n.contains(main))) break;               /* the page changed around the trigger */
+      target = landing(n);
+    }
+    target = target || (main && landing(main));
+    if (target) target.focus();
+  }
+  /* Dialogs a product opens itself (React's showModal) are watched from the first focus inside them. */
+  doc.addEventListener('focusin', function (ev) {
+    if (!dialogWatch && ev.target && ev.target.closest && ev.target.closest('dialog[open]')) watchDialogs();
+  });
   function triggersFor(id) {
     var list = all('[data-o-dialog]').filter(function (t) { return t.getAttribute('data-o-dialog') === id; });
     if (id === 'o-palette') list = list.concat(all('[data-o-palette]'));
@@ -222,14 +261,25 @@
   /* ---------- Toasts (notice-toast.md) ---------- */
   var GLYPH = { critical: '■', warning: '▲', ok: '●', info: '◆', neutral: '○' };
   var DWELL = 6000, DWELL_ACTION = 10000; /* time.dwell.notice / time.dwell.action */
+  /* The top-most open dialog: the one holding focus (a modal makes the rest inert), else the last open one. */
+  function topDialog() {
+    var open = all('dialog[open]'), a = doc.activeElement;
+    for (var i = open.length - 1; i >= 0; i--) if (a && open[i].contains(a)) return open[i];
+    return open[open.length - 1] || null;
+  }
+  /* While a modal is open the region goes inside it (0.6.0); a region on <body> sits under the top layer. */
   function region() {
-    var r = doc.querySelector('.o-toast-region');
-    if (!r) { r = doc.createElement('div'); r.className = 'o-toast-region'; doc.body.appendChild(r); }
+    var host = topDialog(), r = null;
+    if (host) r = all('.o-toast-region', host).filter(function (x) { return x.parentNode === host; })[0] || null;
+    else r = all('.o-toast-region').filter(function (x) { return !x.closest('dialog'); })[0] || null;   /* never one left in a closed dialog */
+    if (!r) { r = doc.createElement('div'); r.className = 'o-toast-region'; (host || doc.body).appendChild(r); }
     return r;
   }
+  var shownToast = null;
   function toast(opts) {
     var r = region();
-    r.textContent = '';                          /* one at a time */
+    if (shownToast) shownToast.dismiss();       /* one at a time, even when the last one sits in another region */
+    r.textContent = '';
     var tone = GLYPH[opts.tone] ? opts.tone : 'ok';
     var el = doc.createElement('div');
     el.className = 'o-toast o-toast--' + tone;
@@ -252,7 +302,7 @@
       el.appendChild(c);
     }
     r.appendChild(el);
-    function dismiss() { clearTimeout(timer); if (el.parentNode) el.parentNode.removeChild(el); }
+    function dismiss() { clearTimeout(timer); if (el.parentNode) el.parentNode.removeChild(el); if (shownToast && shownToast.el === el) shownToast = null; }
     el.addEventListener('keydown', function (ev) { if (ev.key === 'Escape') dismiss(); });  /* notice-toast.md: Escape inside the toast */
     function arm() { if (!sticky) timer = setTimeout(dismiss, opts.action ? DWELL_ACTION : DWELL); }
     el.addEventListener('mouseenter', function () { clearTimeout(timer); });
@@ -260,6 +310,7 @@
     el.addEventListener('focusin', function () { clearTimeout(timer); });
     el.addEventListener('focusout', arm);
     arm();
+    shownToast = { el: el, dismiss: dismiss };
     return { dismiss: dismiss };
   }
 
@@ -308,7 +359,7 @@
     function go(d) { if (d) window.location.href = d.href || ('http://omni/' + d.name); }
     function open(trigger) {
       remember(dlg, trigger);
-      input.value = ''; active = 0; render(); dlg.returnValue = ''; dlg.showModal(); setExpanded(dlg.id, true); input.focus();
+      input.value = ''; active = 0; render(); dlg.returnValue = ''; dlg.showModal(); setExpanded(dlg.id, true); input.focus(); watchDialogs();
     }
     input.addEventListener('input', function () { active = 0; render(); });
     input.addEventListener('keydown', function (ev) {
@@ -556,6 +607,8 @@
 
   /* ---------- Copy buttons (layout.md, o-code; 0.5.0) ---------- */
   /* [data-o-copy] copies its block's <pre>, or the element whose id it names. Hidden until this file runs.
+     "", "true" (React renders a bare data-o-copy as "true") and an id that names nothing all copy the button's own
+     .o-code block (0.6.0); before, they silently copied nothing.
      Products served over plain http (http://omni/) have no navigator.clipboard, so a selection copy is the fallback. */
   function copyBySelection(text, near) {
     var ta = doc.createElement('textarea');
@@ -578,7 +631,7 @@
     var b = ev.target.closest && ev.target.closest('[data-o-copy]');
     if (!b) return;
     var id = b.getAttribute('data-o-copy'), block = b.closest('.o-code');
-    var src = id ? doc.getElementById(id) : block && block.querySelector('pre');
+    var src = (id && id !== 'true' && doc.getElementById(id)) || (block && block.querySelector('pre'));
     if (!src) return;
     ev.preventDefault();
     copyText(src.value != null && src.tagName !== 'PRE' ? src.value : src.textContent, b).then(function (ok) {
@@ -621,10 +674,24 @@
       if (open) fold.setAttribute('data-o-open', ''); else fold.removeAttribute('data-o-open');
       btn.setAttribute('aria-expanded', open ? 'true' : 'false');
     });
+    function narrow() { return !!(window.matchMedia && window.matchMedia('(max-width: 899px)').matches); }
+    function fold_() { fold.removeAttribute('data-o-open'); btn.setAttribute('aria-expanded', 'false'); }
     fold.addEventListener('keydown', function (ev) {
-      if (ev.key === 'Escape' && fold.hasAttribute('data-o-open') && window.matchMedia && window.matchMedia('(max-width: 899px)').matches) {
-        fold.removeAttribute('data-o-open'); btn.setAttribute('aria-expanded', 'false'); btn.focus();
-      }
+      if (ev.key === 'Escape' && fold.hasAttribute('data-o-open') && narrow()) { fold_(); btn.focus(); }
+    });
+    /* A link, nav item or [aria-current] target activated inside the open panel folds it (0.6.0): a SPA changes the
+       view without a reload, so the panel used to stay open over the new page. Focus goes to the "Secciones"
+       button unless the product moved it somewhere real. Menus, dialog triggers and new-tab clicks are left alone. */
+    fold.addEventListener('click', function (ev) {
+      if (!fold.hasAttribute('data-o-open') || !narrow()) return;
+      if (ev.button || ev.metaKey || ev.ctrlKey || ev.shiftKey || ev.altKey) return;
+      var t = ev.target.closest && ev.target.closest('a[href], .o-shell__link, [aria-current]');
+      if (!t || !fold.contains(t) || t.closest('[data-o-dialog], [data-o-palette], [aria-haspopup], summary, [aria-disabled="true"], :disabled')) return;
+      fold_();
+      setTimeout(function () {
+        var a = doc.activeElement;
+        if (!a || a === doc.body || !a.isConnected || fold.contains(a)) btn.focus();
+      }, 0);
     });
   }
 
@@ -682,9 +749,11 @@
   window.omni.seriesFor = seriesFor;
   /* Wires components a SPA rendered after load: tabs, comboboxes, copy buttons, toggles, the folding sidebar (0.5.0). */
   window.omni.enhance = enhance;
-  window.omni.openDialog = function (dlg, trigger) {
+  /* omni.openDialog(dlg, trigger, { focus }) (0.6.0): focus is an element or a selector inside the dialog to focus first,
+     for React, whose autoFocus writes no [autofocus]. */
+  window.omni.openDialog = function (dlg, trigger, opts) {
     if (typeof dlg === 'string') dlg = doc.getElementById(dlg);
-    if (dlg && dlg.showModal && !dlg.open) openDialog(dlg, trigger || doc.activeElement);
+    if (dlg && dlg.showModal && !dlg.open) openDialog(dlg, trigger || doc.activeElement, opts && opts.focus);
   };
 })();
-window.omni.version = "0.5.0";
+window.omni.version = "0.6.0";

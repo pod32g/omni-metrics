@@ -57,7 +57,10 @@ services:
       interval: 10s
       timeout: 3s
       retries: 5
-      start_period: 5s
+      # The server listens only after replaying the WAL (~100 s on 2026-12-14),
+      # so a short start period marked every start "unhealthy" for a while.
+      # Failed probes inside it don't count; the first success ends it early.
+      start_period: 300s
 
   # --- Omni-NetViz observability sidecar ---
   # Fronts omni-metrics' published port (9090) and reverse-proxies to the app on

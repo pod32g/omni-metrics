@@ -38,6 +38,11 @@ jobs:
           SVC: omni-metrics
           VOL: omni-metrics-data
           PORT: "9090"
+          # How long to wait for the recreated server to answer. It listens only
+          # after replaying the WAL, which grows with the data: ~85 s on
+          # 2026-12-03 and ~100 s on 2026-12-14. A 60 s wait failed the 12-03
+          # deploy although the server came up fine 22 s later.
+          HEALTH_WAIT_SECS: "300"
           # Bearer token for the omni-identity /metrics scrape. Set as a repo
           # secret; reaches the container via docker-compose's environment block.
           OMNI_IDENTITY_TOKEN: ${{ secrets.OMNI_IDENTITY_TOKEN }}
@@ -81,14 +86,27 @@ jobs:
           docker compose up --build -d
 
           # wait for readiness (probe from inside; distroless binary self-checks).
+          # Up to HEALTH_WAIT_SECS, but give up at once if the new container
+          # exits or restarts: a crash during start-up must not look like a
+          # slow WAL replay.
           ok=""
-          for i in $(seq 1 30); do
+          start=$SECONDS
+          while [ $(( SECONDS - start )) -lt "${HEALTH_WAIT_SECS:-300}" ]; do
             if docker compose exec -T "$SVC" /omni healthcheck -url "http://localhost:9090/-/healthy" >/dev/null 2>&1; then ok=1; break; fi
-            sleep 2
+            cid="$(docker compose ps -aq "$SVC" 2>/dev/null || true)"
+            state="$(docker inspect -f '{{.State.Status}} {{.RestartCount}}' "$cid" 2>/dev/null || true)"
+            case "$state" in
+              exited*|dead*|restarting*|"running "[1-9]*)
+                echo "deploy: container is '$state' (status, restarts) during start-up"; break ;;
+            esac
+            sleep 5
           done
           if [ -z "$ok" ]; then
-            echo "deploy: service did not become healthy"; docker compose logs --tail=80 "$SVC"; exit 1
+            echo "deploy: service did not become healthy after $(( SECONDS - start ))s"
+            docker compose ps -a "$SVC" || true
+            docker compose logs --tail=80 "$SVC"; exit 1
           fi
+          echo "deploy: healthy after $(( SECONDS - start ))s"
 
           # external smoke test on the published port (proves the port mapping).
           curl -fsS --max-time 10 "http://localhost:${PORT}/-/healthy" >/dev/null

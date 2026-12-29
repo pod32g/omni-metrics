@@ -1,6 +1,7 @@
 package tsdb
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
@@ -27,7 +28,7 @@ func TestWALRoundTrip(t *testing.T) {
 	w.close()
 
 	h := newHead(0, 0)
-	if err := replayWAL(dir, h); err != nil {
+	if err := replayWAL(dir, h, math.MinInt64); err != nil {
 		t.Fatal(err)
 	}
 	res := h.query(0, 100, matchers(t, model.MatchEqual, model.MetricName, "m"))
@@ -36,6 +37,33 @@ func TestWALRoundTrip(t *testing.T) {
 	}
 	if !res[0].labels.Equal(l) {
 		t.Errorf("labels = %v, want %v", res[0].labels, l)
+	}
+}
+
+// Samples below the cut-off must never enter the head during replay (that is
+// what bounds start-up memory), while every series record is still applied so
+// lastRef covers all refs in the log.
+func TestWALReplayCutoffSkipsOldSamples(t *testing.T) {
+	dir := t.TempDir()
+	w, _ := openWAL(dir)
+	w.logSeries(1, model.FromStrings(model.MetricName, "live"))
+	w.logSeries(9, model.FromStrings(model.MetricName, "old_only"))
+	w.logSamples([]refSample{{ref: 1, t: 100, v: 1}, {ref: 9, t: 150, v: 1}, {ref: 1, t: 200, v: 2}, {ref: 1, t: 300, v: 3}})
+	w.sync()
+	w.close()
+
+	h := newHead(0, 0)
+	if err := replayWAL(dir, h, 200); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.series[1].samples; len(got) != 2 || got[0].T != 200 || got[1].T != 300 {
+		t.Errorf("live samples = %v, want only 200 and 300", got)
+	}
+	if ms := h.series[9]; ms == nil || len(ms.samples) != 0 {
+		t.Errorf("old_only should be registered with no samples, got %+v", ms)
+	}
+	if h.lastRef != 9 {
+		t.Errorf("lastRef = %d, want 9", h.lastRef)
 	}
 }
 
@@ -58,7 +86,7 @@ func TestWALTruncatedTailTolerated(t *testing.T) {
 	f.Close()
 
 	h := newHead(0, 0)
-	if err := replayWAL(dir, h); err != nil {
+	if err := replayWAL(dir, h, math.MinInt64); err != nil {
 		t.Fatalf("replay should tolerate truncated tail, got %v", err)
 	}
 	res := h.query(0, 100, matchers(t, model.MatchEqual, model.MetricName, "m"))
@@ -90,7 +118,7 @@ func TestWALCorruptionQuarantinesLaterSegments(t *testing.T) {
 	os.WriteFile(segs[0], data, 0o644)
 
 	h := newHead(0, 0)
-	if err := replayWAL(dir, h); err == nil {
+	if err := replayWAL(dir, h, math.MinInt64); err == nil {
 		t.Fatalf("expected a corruption error replaying segment 1")
 	}
 	after, _ := segmentFiles(dir)
@@ -99,7 +127,7 @@ func TestWALCorruptionQuarantinesLaterSegments(t *testing.T) {
 	}
 	// A second replay must yield the same (corruption-stopped) state, not resurrect data.
 	h2 := newHead(0, 0)
-	_ = replayWAL(dir, h2)
+	_ = replayWAL(dir, h2, math.MinInt64)
 	if got := h2.query(0, 100, matchers(t, model.MatchEqual, model.MetricName, "m")); len(got) != 0 {
 		t.Errorf("second replay resurrected post-corruption data: %v", got)
 	}
@@ -125,7 +153,7 @@ func TestWALCorruptCRCStopsCleanly(t *testing.T) {
 	h := newHead(0, 0)
 	// Replay returns an error describing corruption but must not panic; the series
 	// record (intact) should still be recovered.
-	_ = replayWAL(dir, h)
+	_ = replayWAL(dir, h, math.MinInt64)
 	if _, ok := h.hashes[l.Hash()]; !ok {
 		t.Errorf("intact series record before the corruption should be recovered")
 	}

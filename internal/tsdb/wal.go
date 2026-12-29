@@ -168,17 +168,18 @@ func (w *WAL) close() error {
 	return err
 }
 
-// replayWAL reads every segment in order and applies its records to h. It
-// truncates any torn trailing record (clean crash) without error, and stops with
-// an error on a CRC mismatch (real corruption) after recovering the records that
-// preceded it.
-func replayWAL(dir string, h *head) error {
+// replayWAL reads every segment in order and applies its records to h. Samples
+// with a timestamp below minT are skipped (pass math.MinInt64 to keep all);
+// series records are always applied. It truncates any torn trailing record
+// (clean crash) without error, and stops with an error on a CRC mismatch (real
+// corruption) after recovering the records that preceded it.
+func replayWAL(dir string, h *head, minT int64) error {
 	segs, err := segmentFiles(dir)
 	if err != nil {
 		return err
 	}
 	for i, seg := range segs {
-		stopped, err := replaySegment(seg, h)
+		stopped, err := replaySegment(seg, h, minT)
 		if err != nil {
 			// Corruption: quarantine every later segment so a subsequent reopen
 			// cannot resurrect data past the point recovery stopped at, keeping
@@ -197,7 +198,7 @@ func replayWAL(dir string, h *head) error {
 
 // replaySegment applies one segment's records. It returns stopped=true when it
 // hit a torn tail (and truncated the file there); err!=nil signals corruption.
-func replaySegment(path string, h *head) (stopped bool, err error) {
+func replaySegment(path string, h *head, minT int64) (stopped bool, err error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return false, err
@@ -226,7 +227,7 @@ func replaySegment(path string, h *head) (stopped bool, err error) {
 			_ = os.Truncate(path, int64(valid))
 			return true, fmt.Errorf("wal %s: crc mismatch at offset %d", filepath.Base(path), off)
 		}
-		if aerr := applyRecord(typ, payload, h); aerr != nil {
+		if aerr := applyRecord(typ, payload, h, minT); aerr != nil {
 			_ = os.Truncate(path, int64(valid))
 			return true, fmt.Errorf("wal %s: %w", filepath.Base(path), aerr)
 		}
@@ -239,7 +240,7 @@ func replaySegment(path string, h *head) (stopped bool, err error) {
 	return stopped, nil
 }
 
-func applyRecord(typ byte, payload []byte, h *head) error {
+func applyRecord(typ byte, payload []byte, h *head, minT int64) error {
 	switch typ {
 	case recSeries:
 		ref, l, err := decodeSeries(payload)
@@ -253,6 +254,9 @@ func applyRecord(typ byte, payload []byte, h *head) error {
 			return err
 		}
 		for _, s := range samples {
+			if s.t < minT {
+				continue // older than the retention window
+			}
 			h.appendSample(s.ref, s.t, s.v)
 		}
 	default:

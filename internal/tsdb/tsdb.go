@@ -7,6 +7,7 @@ package tsdb
 
 import (
 	"errors"
+	"math"
 	"time"
 
 	"github.com/pod32g/omni-metrics/internal/model"
@@ -57,6 +58,9 @@ type Options struct {
 	Dir       string        // WAL/data directory; empty = in-memory only (no durability)
 	Retention time.Duration // head retention window; 0 = keep everything until truncated
 	MaxSeries int           // head cardinality cap; 0 = unlimited
+	// Now is the clock used to place the retention cut-off during WAL replay;
+	// nil means time.Now. Tests set it.
+	Now func() time.Time
 }
 
 // DB is the default Storage implementation.
@@ -79,7 +83,28 @@ func Open(opts Options) (*DB, error) {
 	if opts.Dir == "" {
 		return db, nil
 	}
-	replayErr := replayWAL(opts.Dir, db.head)
+	// With a retention window, samples older than it are skipped while the WAL
+	// replays, so start-up memory follows the window rather than the size of
+	// the log on disk (the retention loop would drop them a minute later
+	// anyway). Loading everything first ran a 14 GB log out of a 27 GB host's
+	// memory on 2026-12-28. Series records are all still applied, so lastRef
+	// reaches every ref ever issued and refs are never reused.
+	minT := int64(math.MinInt64)
+	if retMs > 0 {
+		now := time.Now
+		if opts.Now != nil {
+			now = opts.Now
+		}
+		minT = now().UnixMilli() - retMs
+	}
+	replayErr := replayWAL(opts.Dir, db.head, minT)
+	if retMs > 0 {
+		// Reclaim the series left empty by the cut-off before any appender can
+		// resolve labels to them: a series that churned out and came back under
+		// a new ref would otherwise share its hash chain with the dead ref, and
+		// new samples would land on the dead one.
+		db.head.truncate(minT)
+	}
 	w, err := openWAL(opts.Dir)
 	if err != nil {
 		return nil, err

@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -218,7 +219,8 @@ func TestCleanupRestoresSameWindow(t *testing.T) {
 		t.Fatalf("window changed by cleanup:\n got %v\nwant %v", got, want)
 	}
 
-	// Exactly the oldest run went, and every segment in it was old.
+	// Every removed segment was old, and every kept one but the active holds
+	// a sample inside the window.
 	cutoff := at(30) - ckRet.Milliseconds()
 	left := map[string]bool{}
 	for _, n := range fileNames(t, dir) {
@@ -226,7 +228,7 @@ func TestCleanupRestoresSameWindow(t *testing.T) {
 	}
 	segs, _ := segmentFiles(base)
 	removed := 0
-	for i, seg := range segs {
+	for _, seg := range segs {
 		name := filepath.Base(seg)
 		maxT := segmentMaxT(t, seg)
 		if !left[name] {
@@ -234,16 +236,15 @@ func TestCleanupRestoresSameWindow(t *testing.T) {
 			if maxT >= cutoff {
 				t.Errorf("%s was removed but holds a sample inside the window", name)
 			}
-			if i > 0 && left[filepath.Base(segs[i-1])] {
-				t.Errorf("%s was removed after a kept segment: not a prefix", name)
-			}
 		}
 	}
 	if removed != res.Removed {
 		t.Errorf("removed %d files, result says %d", removed, res.Removed)
 	}
-	if first := segs[removed]; segmentMaxT(t, first) < cutoff {
-		t.Errorf("%s was kept but holds only old samples", filepath.Base(first))
+	for _, seg := range segs[:len(segs)-1] {
+		if left[filepath.Base(seg)] && segmentMaxT(t, seg) < cutoff {
+			t.Errorf("%s was kept but holds only old samples", filepath.Base(seg))
+		}
 	}
 }
 
@@ -712,10 +713,11 @@ func TestCleanupConcurrentWithAppends(t *testing.T) {
 	}
 }
 
-// Only the run of old segments from the oldest is deleted: an old segment
-// after a kept one stays (a late push of old samples, here), so what is left
-// on disk is always one contiguous stretch of the log.
-func TestCleanupDeletesOnlyTheOldestRun(t *testing.T) {
+// Every old segment before the active one goes, not only a run from the
+// oldest: a late push of an old sample is deleted with its segment even when
+// it sits after a kept one, and a future-dated sample pins only its own
+// segment.
+func TestCleanupDeletesEveryOldSegment(t *testing.T) {
 	dir := t.TempDir()
 	clk := &fakeClock{}
 	clk.set(at(21))
@@ -723,19 +725,47 @@ func TestCleanupDeletesOnlyTheOldestRun(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db.wal.maxSegSize = 1   // every record in its own segment
-	put(t, db, "a", at(20)) // 1: series a, 2: a@20 (inside the window)
-	put(t, db, "b", at(1))  // 3: series b, 4: b@1 (old, written late)
-	put(t, db, "c", at(21)) // 5: series c, 6: c@21
+	db.wal.maxSegSize = 1    // every record in its own segment
+	put(t, db, "a", at(20))  // 1: series a, 2: a@20 (inside the window)
+	put(t, db, "b", at(1))   // 3: series b, 4: b@1 (old, pushed late)
+	put(t, db, "f", at(900)) // 5: series f, 6: f@900 (future-dated)
+	put(t, db, "c", at(1))   // 7: series c, 8: c@1 (old, after the future one)
+	put(t, db, "d", at(21))  // 9: series d, 10: d@21 (active)
 	db.Close()
+	want := dumpAt(t, dir, 25)
 
 	res := cleanAt(t, dir, 25) // cut-off hour 15
-	if res.Removed != 1 {
-		t.Fatalf("want only segment 1 removed, got %+v", res)
+	wantLeft := []string{checkpointName, "00000002.wal", "00000006.wal", "00000010.wal"}
+	if got := fileNames(t, dir); !reflect.DeepEqual(got, wantLeft) {
+		t.Fatalf("files left: %v (%+v)", got, res)
 	}
-	want := []string{checkpointName, "00000002.wal", "00000003.wal", "00000004.wal", "00000005.wal", "00000006.wal"}
-	if got := fileNames(t, dir); !reflect.DeepEqual(got, want) {
-		t.Fatalf("files left: %v", got)
+	if got := dumpAt(t, dir, 25); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v\nwant %v", got, want)
+	}
+}
+
+// If the directory fsync after the rename fails, nothing may be deleted: the
+// unlinks could otherwise reach the disk before the checkpoint does.
+func TestCleanupDeletesNothingWhenDirSyncFails(t *testing.T) {
+	base := baseDir(t)
+	dir := copyDir(t, base)
+	before := fileNames(t, dir)
+	cleanupSyncDir = func(string) error { return errors.New("injected fsync failure") }
+	defer func() { cleanupSyncDir = syncDirStrict }()
+	db := openAt(t, dir, 30, ckRet)
+	res, err := db.CleanWAL(at(20))
+	db.Close()
+	if err == nil || !strings.Contains(err.Error(), "nothing deleted") || res.Removed != 0 {
+		t.Fatalf("want a sync error and no deletion, got %+v, %v", res, err)
+	}
+	after := fileNames(t, dir)
+	for _, name := range before {
+		if !slices.Contains(after, name) {
+			t.Errorf("%s was deleted", name)
+		}
+	}
+	if got, want := dumpAt(t, dir, 30), dumpAt(t, base, 30); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %v\nwant %v", got, want)
 	}
 }
 

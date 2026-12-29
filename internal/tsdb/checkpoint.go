@@ -17,9 +17,10 @@ package tsdb
 //  1. Note the active segment, then snapshot the head's series and lastRef. A
 //     series created after the snapshot is defined in the active segment or a
 //     later one, and those are never deleted.
-//  2. Pick the doomed segments: the run from the oldest whose newest sample is
-//     older than the cut-off, stopping at the first that is not, at the active
-//     segment, or at one this process has not read in full.
+//  2. Pick the doomed segments: every segment before the active one whose
+//     newest sample is older than the cut-off. Not only a run from the oldest:
+//     one future-dated pushed sample would otherwise pin every later segment.
+//     If any segment was not read in full by this process, delete nothing.
 //  3. Write the checkpoint to 00000000.wal.tmp and fsync it. A kill here
 //     leaves a stray temporary file, which openWAL removes; nothing else
 //     changed.
@@ -128,7 +129,7 @@ func (w *WAL) cleanup(h *head, minT int64) (CleanupResult, error) {
 	w.mu.Unlock()
 	series, lastRef := h.snapshotSeries()
 
-	// 2. The doomed run, and the highest ref defined in what stays.
+	// 2. The doomed segments, and the highest ref defined in what stays.
 	segs, err := segmentFiles(w.dir)
 	if err != nil {
 		return res, err
@@ -136,7 +137,6 @@ func (w *WAL) cleanup(h *head, minT int64) (CleanupResult, error) {
 	var doomed []string
 	var keptMaxRef uint64
 	w.mu.Lock()
-	inRun := true
 	for _, seg := range segs {
 		seq := segSeq(seg)
 		if seq == checkpointSeq {
@@ -147,11 +147,10 @@ func (w *WAL) cleanup(h *head, minT int64) (CleanupResult, error) {
 			w.mu.Unlock()
 			return res, fmt.Errorf("%w: %s was not read in full", ErrWALCleanupOff, filepath.Base(seg))
 		}
-		if inRun && seq < activeAtSnapshot && st.maxT < minT {
+		if seq < activeAtSnapshot && st.maxT < minT {
 			doomed = append(doomed, seg)
 			continue
 		}
-		inRun = false
 		res.Kept++
 		if st.maxRef > keptMaxRef {
 			keptMaxRef = st.maxRef
@@ -193,7 +192,7 @@ func (w *WAL) cleanup(h *head, minT int64) (CleanupResult, error) {
 	if err := cleanupStep("renamed"); err != nil {
 		return res, err
 	}
-	if err := syncDirStrict(w.dir); err != nil {
+	if err := cleanupSyncDir(w.dir); err != nil {
 		return res, fmt.Errorf("syncing wal dir after checkpoint, nothing deleted: %w", err)
 	}
 	if err := cleanupStep("dir-synced"); err != nil {
@@ -217,7 +216,7 @@ func (w *WAL) cleanup(h *head, minT int64) (CleanupResult, error) {
 			return res, err
 		}
 	}
-	if err := syncDirStrict(w.dir); err != nil {
+	if err := cleanupSyncDir(w.dir); err != nil {
 		return res, fmt.Errorf("syncing wal dir after deleting segments: %w", err)
 	}
 	return res, nil
@@ -252,6 +251,9 @@ func writeFileSync(path string, data []byte) error {
 	}
 	return f.Close()
 }
+
+// cleanupSyncDir is syncDirStrict; tests replace it to make it fail.
+var cleanupSyncDir = syncDirStrict
 
 // syncDirStrict fsyncs a directory and, unlike syncDir, reports failure:
 // cleanup must not delete segments unless the checkpoint's rename is durable.

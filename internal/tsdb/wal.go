@@ -29,6 +29,26 @@ type refSample struct {
 	v   float64
 }
 
+// segStat is what cleanup needs to know about one segment's contents.
+type segStat struct {
+	maxT   int64  // newest sample timestamp in the segment; math.MinInt64 if it has none
+	maxRef uint64 // highest ref among its series records; 0 if it has none
+}
+
+func newSegStat() segStat { return segStat{maxT: math.MinInt64} }
+
+func (s *segStat) addSample(t int64) {
+	if t > s.maxT {
+		s.maxT = t
+	}
+}
+
+func (s *segStat) addSeries(ref uint64) {
+	if ref > s.maxRef {
+		s.maxRef = ref
+	}
+}
+
 // WAL is a segmented, append-only, CRC-checked write-ahead log. Records are
 // length-prefixed; a torn trailing record from a crash is tolerated on replay.
 type WAL struct {
@@ -38,25 +58,47 @@ type WAL struct {
 	curSize    int64
 	seq        int
 	maxSegSize int64
+	// stats holds, per segment number, the newest sample and highest series
+	// ref it contains. Only segments whose whole contents are known (replayed
+	// in full this run, or written by this process) have an entry; cleanup
+	// never deletes a segment without one.
+	stats map[int]segStat
+
+	cleanMu sync.Mutex // serialises cleanups (see checkpoint.go)
 }
 
 // openWAL opens (or creates) the log directory and the active segment for
 // appending. It assumes any torn tail of the last segment has already been
-// truncated by a preceding replayWAL.
-func openWAL(dir string) (*WAL, error) {
+// truncated by a preceding replayWAL. stats is what that replay learned about
+// each segment (nil when there was no replay).
+func openWAL(dir string, stats map[int]segStat) (*WAL, error) {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, fmt.Errorf("creating wal dir: %w", err)
 	}
+	// A checkpoint that was being written when the process died is unfinished
+	// by definition: the previous checkpoint (or the segments) still hold its
+	// contents.
+	_ = os.Remove(filepath.Join(dir, checkpointTmpName))
 	segs, err := segmentFiles(dir)
 	if err != nil {
 		return nil, err
 	}
-	w := &WAL{dir: dir, maxSegSize: defaultMaxSegSize}
+	if stats == nil {
+		stats = map[int]segStat{}
+	}
+	w := &WAL{dir: dir, maxSegSize: defaultMaxSegSize, stats: stats}
 	if len(segs) > 0 {
 		w.seq = segSeq(segs[len(segs)-1])
 	}
+	if w.seq == checkpointSeq {
+		// Only a checkpoint is left (or nothing): never append to it.
+		w.seq = checkpointSeq + 1
+	}
 	if err := w.openSegment(); err != nil {
 		return nil, err
+	}
+	if _, known := w.stats[w.seq]; !known && w.curSize == 0 {
+		w.stats[w.seq] = newSegStat() // a new, empty segment is fully known
 	}
 	return w, nil
 }
@@ -100,20 +142,36 @@ func syncDir(dir string) error {
 }
 
 func (w *WAL) logSeries(ref uint64, l model.Labels) error {
-	return w.writeRecord(recSeries, encodeSeries(ref, l))
+	st := newSegStat()
+	st.addSeries(ref)
+	return w.writeRecord(recSeries, encodeSeries(ref, l), st)
 }
 
 func (w *WAL) logSamples(samples []refSample) error {
-	return w.writeRecord(recSamples, encodeSamples(samples))
+	st := newSegStat()
+	for _, s := range samples {
+		st.addSample(s.t)
+	}
+	return w.writeRecord(recSamples, encodeSamples(samples), st)
 }
 
-func (w *WAL) writeRecord(typ byte, payload []byte) error {
+// writeRecord appends one record to the active segment. rec describes the
+// record's contents and is folded into that segment's stats.
+func (w *WAL) writeRecord(typ byte, payload []byte, rec segStat) error {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	if w.curSize >= w.maxSegSize {
 		if err := w.rollLocked(); err != nil {
 			return err
 		}
+	}
+	// Credit the segment the record lands in, before writing: a write that
+	// fails half way may still have put the record on disk, and a stat that is
+	// too new only delays a deletion.
+	if st, known := w.stats[w.seq]; known {
+		st.addSample(rec.maxT)
+		st.addSeries(rec.maxRef)
+		w.stats[w.seq] = st
 	}
 	var hdr [5]byte
 	hdr[0] = typ
@@ -143,7 +201,13 @@ func (w *WAL) rollLocked() error {
 		return err
 	}
 	w.seq++
-	return w.openSegment()
+	if err := w.openSegment(); err != nil {
+		return err
+	}
+	if w.curSize == 0 {
+		w.stats[w.seq] = newSegStat()
+	}
+	return nil
 }
 
 // sync flushes the active segment to disk. Called by Appender.Commit so a
@@ -173,13 +237,35 @@ func (w *WAL) close() error {
 // series records are always applied. It truncates any torn trailing record
 // (clean crash) without error, and stops with an error on a CRC mismatch (real
 // corruption) after recovering the records that preceded it.
-func replayWAL(dir string, h *head, minT int64) error {
+//
+// It returns, for every segment it read to the end, the newest sample and the
+// highest series ref in it (counting samples older than minT too). A segment
+// after the point replay stopped has no entry.
+//
+// The checkpoint (00000000.wal, see checkpoint.go) sorts first. It holds only
+// series records, so a damaged one loses definitions but no samples: replay
+// reports it and goes on with every segment, deleting nothing.
+func replayWAL(dir string, h *head, minT int64) (map[int]segStat, error) {
+	stats := map[int]segStat{}
 	segs, err := segmentFiles(dir)
 	if err != nil {
-		return err
+		return stats, err
 	}
+	var checkpointErr error
 	for i, seg := range segs {
-		stopped, err := replaySegment(seg, h, minT)
+		seq := segSeq(seg)
+		st := newSegStat()
+		isCheckpoint := seq == checkpointSeq
+		stopped, err := replaySegment(seg, h, minT, &st, !isCheckpoint)
+		if isCheckpoint && (err != nil || stopped) {
+			// Written whole and renamed into place, so a short checkpoint is
+			// damage too. Leave the file as it is for inspection.
+			if err == nil {
+				err = fmt.Errorf("wal %s: torn record", filepath.Base(seg))
+			}
+			checkpointErr = fmt.Errorf("wal checkpoint damaged, series it defined are lost: %w", err)
+			continue
+		}
 		if err != nil {
 			// Corruption: quarantine every later segment so a subsequent reopen
 			// cannot resurrect data past the point recovery stopped at, keeping
@@ -187,21 +273,32 @@ func replayWAL(dir string, h *head, minT int64) error {
 			for _, later := range segs[i+1:] {
 				_ = os.Remove(later)
 			}
-			return err
+			if checkpointErr != nil {
+				err = fmt.Errorf("%v; %w", checkpointErr, err)
+			}
+			return stats, err
 		}
+		stats[seq] = st
 		if stopped {
 			break
 		}
 	}
-	return nil
+	return stats, checkpointErr
 }
 
-// replaySegment applies one segment's records. It returns stopped=true when it
-// hit a torn tail (and truncated the file there); err!=nil signals corruption.
-func replaySegment(path string, h *head, minT int64) (stopped bool, err error) {
+// replaySegment applies one segment's records and folds them into st. It
+// returns stopped=true when it hit a torn tail; err!=nil signals corruption.
+// With repair set it truncates the file at the first bad record, so the next
+// start finds a clean tail.
+func replaySegment(path string, h *head, minT int64, st *segStat, repair bool) (stopped bool, err error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return false, err
+	}
+	truncate := func(n int) {
+		if repair {
+			_ = os.Truncate(path, int64(n))
+		}
 	}
 	off := 0
 	valid := 0
@@ -224,28 +321,35 @@ func replaySegment(path string, h *head, minT int64) (stopped bool, err error) {
 		gotCRC := binary.BigEndian.Uint32(data[off+5+n : recEnd])
 		if crc32.ChecksumIEEE(payload) != gotCRC {
 			// Real corruption: truncate here and report it.
-			_ = os.Truncate(path, int64(valid))
+			truncate(valid)
 			return true, fmt.Errorf("wal %s: crc mismatch at offset %d", filepath.Base(path), off)
 		}
-		if aerr := applyRecord(typ, payload, h, minT); aerr != nil {
-			_ = os.Truncate(path, int64(valid))
+		if aerr := applyRecord(typ, payload, h, minT, st); aerr != nil {
+			truncate(valid)
 			return true, fmt.Errorf("wal %s: %w", filepath.Base(path), aerr)
 		}
 		off = recEnd
 		valid = recEnd
 	}
 	if stopped && valid != len(data) {
-		_ = os.Truncate(path, int64(valid))
+		truncate(valid)
 	}
 	return stopped, nil
 }
 
-func applyRecord(typ byte, payload []byte, h *head, minT int64) error {
+func applyRecord(typ byte, payload []byte, h *head, minT int64, st *segStat) error {
 	switch typ {
 	case recSeries:
 		ref, l, err := decodeSeries(payload)
 		if err != nil {
 			return err
+		}
+		st.addSeries(ref)
+		if l.Equal(lastRefLabels) {
+			// Written by a checkpoint to carry lastRef past the deletion of
+			// the segment that defined it: raise lastRef, add no series.
+			h.raiseLastRef(ref)
+			return nil
 		}
 		h.addSeriesWithRef(ref, l)
 	case recSamples:
@@ -254,6 +358,7 @@ func applyRecord(typ byte, payload []byte, h *head, minT int64) error {
 			return err
 		}
 		for _, s := range samples {
+			st.addSample(s.t) // before the cut-off: cleanup needs the true newest sample
 			if s.t < minT {
 				continue // older than the retention window
 			}

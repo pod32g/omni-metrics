@@ -96,6 +96,29 @@ func (h *head) addSeriesWithRef(ref uint64, l model.Labels) {
 	}
 }
 
+// raiseLastRef makes sure no ref at or below ref is handed out again (used by
+// WAL replay for the checkpoint's lastRef record).
+func (h *head) raiseLastRef(ref uint64) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if ref > h.lastRef {
+		h.lastRef = ref
+	}
+}
+
+// snapshotSeries returns every series in the head (ref and labels, ascending
+// by ref) and the highest ref ever issued, as one consistent view.
+func (h *head) snapshotSeries() ([]seriesRec, uint64) {
+	h.mu.RLock()
+	defer h.mu.RUnlock()
+	out := make([]seriesRec, 0, len(h.series))
+	for ref, ms := range h.series {
+		out = append(out, seriesRec{ref: ref, l: ms.labels})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ref < out[j].ref })
+	return out, h.lastRef
+}
+
 // insertLocked adds a new series to the maps and inverted index. Caller holds mu.
 func (h *head) insertLocked(ref uint64, l model.Labels, hash uint64) {
 	ms := &memSeries{ref: ref, labels: l}

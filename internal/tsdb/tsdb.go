@@ -7,6 +7,7 @@ package tsdb
 
 import (
 	"errors"
+	"fmt"
 	"math"
 	"time"
 
@@ -58,15 +59,20 @@ type Options struct {
 	Dir       string        // WAL/data directory; empty = in-memory only (no durability)
 	Retention time.Duration // head retention window; 0 = keep everything until truncated
 	MaxSeries int           // head cardinality cap; 0 = unlimited
-	// Now is the clock used to place the retention cut-off during WAL replay;
-	// nil means time.Now. Tests set it.
+	// Now is the clock used to place the retention cut-off during WAL replay
+	// and to cap CleanWAL's cut-off; nil means time.Now. Tests set it.
 	Now func() time.Time
 }
 
 // DB is the default Storage implementation.
 type DB struct {
-	head *head
-	wal  *WAL // nil when running in-memory
+	head  *head
+	wal   *WAL // nil when running in-memory
+	retMs int64
+	now   func() time.Time
+	// cleanupOff says why CleanWAL must not delete segments in this run; ""
+	// when it may.
+	cleanupOff string
 }
 
 // Open creates a DB. When opts.Dir is set, the WAL there is replayed to rebuild
@@ -79,7 +85,11 @@ func Open(opts Options) (*DB, error) {
 	if opts.Retention > 0 {
 		retMs = opts.Retention.Milliseconds()
 	}
-	db := &DB{head: newHead(retMs, opts.MaxSeries)}
+	now := time.Now
+	if opts.Now != nil {
+		now = opts.Now
+	}
+	db := &DB{head: newHead(retMs, opts.MaxSeries), retMs: retMs, now: now}
 	if opts.Dir == "" {
 		return db, nil
 	}
@@ -89,15 +99,13 @@ func Open(opts Options) (*DB, error) {
 	// anyway). Loading everything first ran a 14 GB log out of a 27 GB host's
 	// memory on 2026-12-28. Series records are all still applied, so lastRef
 	// reaches every ref ever issued and refs are never reused.
+	// The checkpoint (see checkpoint.go) is replayed first and also counts:
+	// it carries lastRef past the deletion of old segments.
 	minT := int64(math.MinInt64)
 	if retMs > 0 {
-		now := time.Now
-		if opts.Now != nil {
-			now = opts.Now
-		}
 		minT = now().UnixMilli() - retMs
 	}
-	replayErr := replayWAL(opts.Dir, db.head, minT)
+	stats, replayErr := replayWAL(opts.Dir, db.head, minT)
 	if retMs > 0 {
 		// Reclaim the series left empty by the cut-off before any appender can
 		// resolve labels to them: a series that churned out and came back under
@@ -105,11 +113,21 @@ func Open(opts Options) (*DB, error) {
 		// new samples would land on the dead one.
 		db.head.truncate(minT)
 	}
-	w, err := openWAL(opts.Dir)
+	w, err := openWAL(opts.Dir, stats)
 	if err != nil {
 		return nil, err
 	}
 	db.wal = w
+	// Deleting segments relies on knowing what each one holds; after a replay
+	// that hit damage, or one that stopped early, leave every file alone.
+	if replayErr != nil {
+		db.cleanupOff = "the WAL replay at start-up reported damage"
+	} else if seg, err := w.unknownSegment(); err != nil || seg != "" {
+		db.cleanupOff = fmt.Sprintf("WAL segment %s was not replayed in full at start-up", seg)
+		if err != nil {
+			db.cleanupOff = fmt.Sprintf("listing WAL segments: %v", err)
+		}
+	}
 	return db, replayErr
 }
 

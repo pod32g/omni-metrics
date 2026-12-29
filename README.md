@@ -81,6 +81,7 @@ global:
 storage:
   path: ./data        # WAL directory; omit for in-memory only
   retention: 6h       # head retention window
+  wal_cleanup: true   # delete WAL segments older than the retention (default)
 web:
   listen: 127.0.0.1:9090
 scrape_configs:

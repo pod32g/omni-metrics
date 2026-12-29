@@ -8,6 +8,9 @@ global:
 storage:
   path: /data
   retention: 24h
+  # Delete WAL segments whose samples are all older than the retention (after
+  # writing a checkpoint of the live series). Set false to keep every segment.
+  wal_cleanup: true
 
 web:
   listen: 0.0.0.0:9090

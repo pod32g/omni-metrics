@@ -126,10 +126,17 @@ type GlobalConfig struct {
 }
 
 // StorageConfig configures the on-disk WAL/data directory and head retention.
+// WALCleanup is a *bool so an omitted key defaults to on (nil).
 type StorageConfig struct {
 	Path      string   `yaml:"path"`
 	Retention Duration `yaml:"retention"`
+	// WALCleanup deletes WAL segments whose samples are all older than the
+	// retention, after writing a checkpoint of the live series (default true).
+	WALCleanup *bool `yaml:"wal_cleanup"`
 }
+
+// IsWALCleanupEnabled reports whether old WAL segments are deleted (default true).
+func (s StorageConfig) IsWALCleanupEnabled() bool { return s.WALCleanup == nil || *s.WALCleanup }
 
 // WebConfig configures the HTTP server.
 type WebConfig struct {

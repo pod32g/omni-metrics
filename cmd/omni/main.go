@@ -115,7 +115,10 @@ func main() {
 
 	// Retention enforcement.
 	if ret := cfg.Storage.Retention.D(); ret > 0 {
-		go retentionLoop(ctx, db, ret)
+		if !cfg.Storage.IsWALCleanupEnabled() {
+			log.Printf("storage: wal_cleanup is off; old WAL segments are kept")
+		}
+		go retentionLoop(ctx, db, ret, cfg.Storage.IsWALCleanupEnabled())
 	}
 
 	// Alerting engine (optional). Self-contained: queries datasources over HTTP,
@@ -340,15 +343,36 @@ func alertDatasourceFromConfig(d config.AlertDatasourceConfig) models.Datasource
 	return out
 }
 
-func retentionLoop(ctx context.Context, db *tsdb.DB, retention time.Duration) {
+// retentionLoop drops samples older than the retention from the head every
+// minute and, with cleanWAL, deletes the WAL segments that hold nothing newer.
+func retentionLoop(ctx context.Context, db *tsdb.DB, retention time.Duration, cleanWAL bool) {
 	ticker := time.NewTicker(time.Minute)
 	defer ticker.Stop()
+	lastErr := ""
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			db.Truncate(time.Now().Add(-retention).UnixMilli())
+			minT := time.Now().Add(-retention).UnixMilli()
+			db.Truncate(minT)
+			if !cleanWAL {
+				continue
+			}
+			res, err := db.CleanWAL(minT)
+			if err != nil {
+				// Once per distinct error, not every minute.
+				if msg := err.Error(); msg != lastErr {
+					log.Printf("WARN: storage: %v", err)
+					lastErr = msg
+				}
+				continue
+			}
+			lastErr = ""
+			if res.Removed > 0 {
+				log.Printf("storage: deleted %d WAL segment(s) (%d MiB) older than the retention; checkpoint holds %d series; %d segment(s) kept",
+					res.Removed, res.RemovedBytes>>20, res.Series, res.Kept)
+			}
 		}
 	}
 }

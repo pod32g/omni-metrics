@@ -411,3 +411,22 @@ scrape_configs:
 		t.Error("expected missing-url error")
 	}
 }
+
+func TestWALCleanupDefaultsOn(t *testing.T) {
+	for _, tc := range []struct {
+		yaml string
+		want bool
+	}{
+		{"storage:\n  path: /data\n", true},
+		{"storage:\n  path: /data\n  wal_cleanup: true\n", true},
+		{"storage:\n  path: /data\n  wal_cleanup: false\n", false},
+	} {
+		c, err := LoadBytes([]byte(tc.yaml))
+		if err != nil {
+			t.Fatalf("LoadBytes(%q): %v", tc.yaml, err)
+		}
+		if got := c.Storage.IsWALCleanupEnabled(); got != tc.want {
+			t.Errorf("%q: IsWALCleanupEnabled = %v, want %v", tc.yaml, got, tc.want)
+		}
+	}
+}

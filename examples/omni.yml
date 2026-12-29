@@ -10,6 +10,9 @@ storage:
   path: ./data
   # How long to keep samples in the head block.
   retention: 6h
+  # Delete WAL segments whose samples are all older than the retention, after
+  # writing a checkpoint of the live series (00000000.wal). Default true.
+  wal_cleanup: true
 
 web:
   # Bind loopback by default — exposing the server is an explicit choice.
